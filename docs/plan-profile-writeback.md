@@ -1,0 +1,310 @@
+# 实测回写画像：把「定制」从一次性变成持续
+
+> 第 1 期（补回路）第 1 步的落地案。只改画像的证据链，不动判分规则、不动题库、不动课程正文。
+> 相关文档：`docs/plan-quiz-profile.md`（题库与摸底的整体设计）、`docs/plan-schedule.md`（排期）。
+
+## 0. 一句话
+
+章节自测现在只写 `quiz_attempts` 和 `course_progress.mastery`，**从不写 `profile_skills`**；
+而跳章、讲解口径、导师上下文全都只读 `profile_skills`。
+所以"按基础定制"这件事，目前只发生在开学第一天——学两周之后，系统对你的认知没有更新过一个字。
+这一步就是把第二条证据链接上，并把"谁说了算"定死。
+
+## 1. 断点在哪（都是代码事实，不是推测）
+
+| 位置 | 现在做什么 | 缺什么 |
+|---|---|---|
+| `quiz.record()`（quiz.py:549） | 写 `quiz_attempts`、`course_progress.quiz_score`，调 `apply_mastery` | 不碰 `profile_skills` |
+| `quiz.apply_mastery()`（quiz.py:605） | 只写 `course_progress.mastery`（2 = 三题全过） | 章级掌握度，不是阶段等级 |
+| `profile.apply()`（profile.py:34） | 全仓**唯一**写 `profile_skills` 的地方，`source="diagnostic"` | 只被 `/diagnostic/submit` 调用 |
+| `profile.overview()`（profile.py:124） | 算了每段的 `tested / fully_passed / failed`，只用来显示 | 注释明写「要不要让它改判等级是另一件事」 |
+| `course.skip_stages()`（course.py:136） | 读 `profile_skills.level >= 2` | 这一列一旦被实测改写，跳过权会跟着等级漂 |
+| `course.decorate()` → `recommend_next()` | 只认 `course_progress.status` | 答完三题 ≠ 学完，计划里这一章还在 |
+| `profile.style_hint()`（profile.py:301） | 按 `level` 决定讲多深 | 等级不更新，学完一段后还在按入门讲 |
+
+**四条后果，按严重度排：**
+
+1. 学完 5 章、答对 15 题之后，画像仍是摸底那 10 个数字。用户感觉不到"它在了解我"。
+2. 诊断判 2 级 → 跳过的章，即使实测打回，画像上仍写着 2 级（只有一个 `challenged` 标签在提示），下一轮判断还是按 2 级走。
+3. 讲解口径永远停在开学那天：入门的人学了两周还在听比方，或者反过来，本来就会的人被一直当新手。
+4. 排期只能靠手点"学完"缩短；答完所有题但没点按钮，计划里那几章照样排着。
+
+## 2. 六个必须先拍板的取舍
+
+不先定这六条，写出来的代码一定会自相矛盾。每条都给反例。
+
+### 2.1 谁能改等级：实测优先，诊断只补空位
+
+- **实测**（章节自测）：每段 6~12 题，含开放题，逐章判——**定为第一证据**。
+- **诊断**（摸底）：每段 2 题，只有选择填空——**定为开局定位，不是随时重置**。
+
+规则：某段已有实测结论且未过期（`STALE_DAYS = 30`），重测诊断**不覆盖**这一段；没有实测、或实测已过期，诊断照旧写。
+
+反例（为什么要有这条）：诊断 2 题全对就判 2 级、把实测刚打回的 1 级顶掉，用户会觉得"我刚答错三题，它当没看见"。反过来，如果实测放了三个月，2 道新题当然该能改写旧结论——这就是过期例外存在的理由。
+
+### 2.2 等级按阶段，计划按章
+
+`profile_skills` 是 10 行、一段一行，这个粒度不改（见 database.py:167 的注释：定制路线的决策单位是"从哪段插进去"）。但**排期不能跟着阶段等级走**，否则一段里错一题，整段 3~4 章全被拉回计划。
+
+所以两件事分开：
+
+- 阶段等级 → 影响**讲多深**、影响画像页与导师的说法；
+- 章节状态 → 影响**排哪几章**（`mark_skipped` 已经是逐章判的，保持）。
+
+### 2.3 跳过权只归诊断
+
+`skip_stages()` 现在读 `profile_skills.level`。一旦等级被实测改写，就会出现两个连锁问题：
+
+- 等级从 2 降到 1 → 整段章重新排进计划（一次答错，多出一整段的量，3 章就是 120 分钟）；
+- 等级从 0 升到 2（实测全过）→ 把这一段**没测过的章**也标成可跳过。
+
+两条都不对。结论：**跳过权只来自诊断**，实测只改"讲多深"，不改"跳不跳"。这跟界面上现有的说法（"摸底诊断判定这几个阶段他已经会了"）也是一致的。
+
+需要动的地方：`skip_stages()` 改读最近一次诊断的结论（`diagnostics.payload` 里本来就存着每段的 `level/correct/total`），而不是 `profile_skills.level`。旧库没有 payload 时，退回读 `source='diagnostic'` 的那一行。
+
+### 2.4 三题全过 → 自动标「学完」
+
+这一条**会推翻现有约定**，先说明白：`database.set_course_progress()` 的注释写着
+"答完题不等于学完这一章"（database.py:851），`test_quiz_mastery.py:120` 也钉着
+"三题全过后 status 仍是 todo"。当时的理由是"学完"是用户的声明，判分是另一回事。
+
+但排期只认 `course_progress.status`（`_is_passed`，course.py:122）。只要这条不变，
+答完 33 章 99 道题、题题全对，计划里那 33 章照样一天一章排着——"实测回写画像"就只改了显示，没改任何决定。
+
+两条路：让"全部答对"也算满足，或在判分时就写 `status='done'`。选后者：
+
+- 只有一套真相（`status`），不会出现"目录显示未学、计划却不排它"；
+- 三题里有一道开放题，全过比手点一下更能证明学会了；
+- 撤销按钮仍然有效：用户点撤销 → 回 `todo`，等下次答题再自动标。**显式操作永远压过推断。**
+
+只升不降：答错不会把 `status` 打回 `todo`（`apply_mastery` 已经只降 `mastery`，不动 `status`，这条保持）。
+留常量 `AUTO_DONE_ON_QUIZ = True`，想守住旧约定就关掉，判定逻辑不用动。
+
+代价：用户会觉得"它替我做决定"。所以前端要在答题结果里写一句"三题全过，这一章已标记学完（可撤销）"，别让状态自己变。
+
+### 2.5 3 级给不给：给，但要卡死条件
+
+画像刻度是 0~3，`overview` 的 `max_level` 早就是 3，`LEVEL_RULES[3]` 也写好了，但**至今没有任何路径能产出 3 级**（诊断封顶 2，实测不回写）。这等于"能讲"这一档是死的。
+
+建议开，条件是：该段**每一章都全过**，且该段**所有开放题都是本地规则判过的**（`grader='local'`）。
+
+为什么排除模型判过的开放题：`grade_with_model` 只在"说到一部分"时兜底，把 60 分抬到 80 是它的正常工作，但这条结论不可复现。3 级会直接改变讲法（"一句话结论 + 最多三条"，不再解释定义），拿一次模型抬分去换这个，风险不对等。
+
+留一个常量 `MAX_LEVEL_FROM_QUIZ = 3`，想收回去改成 2 就行，不用改判定逻辑。
+
+### 2.6 部分作答不动等级
+
+只有零散几题答过（不足一整章 3 题）时，不改等级，只更新覆盖度显示。
+理由：一题答对说明不了这一段会了，但也不该因为"还没答完"就被降级。挂在"一章答满"这个门槛上，两条都避开。
+
+## 3. 分级表（照这个写代码）
+
+每段先算统计，再按顺序判，命中即停：
+
+| 顺序 | 条件 | 等级 | 依据文案（写进 evidence） |
+|---|---|---|---|
+| 1 | 该段一题没答 | 不动 | — |
+| 2 | 有一章答满且有题没过 | **1** | `章节实测：s1c2 有题没过（2/3）` |
+| 3 | 每章都有题库、每章都全过、该段开放题 ≥1 道且全部由规则判过 | **3** | `章节实测：3 章 9 题全过，3 道开放题均由规则判过` |
+| 4 | 每章都有题库、每章都全过 | **2** | `章节实测：3 章 9 题全过` |
+| 5 | 至少有一章全过（其余未测） | `max(现值, 1)` | `章节实测：1 章全过，另 2 章未测` |
+| 6 | 其余（答过但不足一章） | 不动 | — |
+
+三条实现细节：
+
+- **"全过"= 每道题最近一次都 passed**，与 `chapter_state` / `quiz_pass_summary` 同一口径（`MAX(id) GROUP BY chapter_id,item_id`），不另立一套。
+- **"每章都有题库"** 是升 2 的必要条件：将来若有章没出题，不能拿没考过的章去换跳过权。
+- **降级只降到 1，不降到 0**：0 表示"没测过"，测过但没过是 1，语义不同。
+
+## 4. 改动清单
+
+### 4.1 `database.py`：一条查询
+
+```python
+def latest_attempts(course_id):
+    """每道题最近一次作答：chapter_id / item_id / kind / passed / grader / created_at。
+
+    与 quiz_pass_summary、chapter_state 同一口径（MAX(id) 分组）。
+    一次查全，不在循环里查章。
+    """
+```
+
+不新增表、不新增列。`quiz_attempts` 里已经有 `kind` 和 `grader`，3 级判定不用读题库文件。
+
+### 4.2 `quiz.py`：证据层 + 一个触发点
+
+```python
+def stage_stats(course_id=DEFAULT_COURSE):
+    """{stage: {chapters, with_quiz, tested, full, failed,
+               items, answered, passed, rubric, rubric_local_passed,
+               failed_chapters: [...]}}"""
+```
+
+从 `course.load_course` 拿章→段映射，从 `quiz_totals` 拿每章题数，从 `latest_attempts` 拿作答。
+
+`record()` 末尾接两句（局部 import 避免 `quiz ↔ profile` 循环）：
+
+```python
+# 三题全过 → 这一章就算学完。只升不降，撤销仍由用户显式操作。
+if state["mastery"].get("target") == QUIZ_MASTERY:
+    ...set_course_progress(status="done")
+    state["auto_done"] = True
+
+import profile as profile_lib
+state["profile"] = profile_lib.sync_quiz_levels(course_id, chapter_id=chapter_id)
+```
+
+返回结构里多两个键（`auto_done`、`profile`），都是新增，不影响老前端。
+
+### 4.3 `profile.py`：判定与写入
+
+```python
+MAX_LEVEL_FROM_QUIZ = 3
+
+def decide_level(stats, current=0):
+    """纯函数：统计 + 现值 → (等级 | None, 依据)。None 表示不动。"""
+
+def sync_quiz_levels(course_id, chapter_id=""):
+    """按实测重算一到十个阶段的等级，只写变化的行，source='quiz'。
+    返回 [{stage, title, before, after, changed, reason}]，给前端提示用。"""
+
+def diagnostic_levels(course_id):
+    """最近一次诊断的每段结论 {stage: {level, correct, total}}，从 payload 解。
+    解不出来返回 {}，调用方退回读 profile_skills。"""
+```
+
+三条写库纪律：
+
+- 等级没变 → **不写**。`updated_at` 不能被每次答题刷掉，否则 `stale` 永远不触发。
+- `source` 只在实测真的改写了等级时写 `quiz`；不动等级就不动来源。
+- 写之前重读现值，判定在同一个事务外也算得对（幂等：同一份作答连判两次，第二次 `changed=False`）。
+
+### 4.4 `course.py`：跳过权回退到诊断
+
+`skip_stages()` 改成：先问 `profile.diagnostic_levels()`，拿不到再用 `source='diagnostic'` 的行兜底。`mark_skipped()` 一行不用改——它本来就是逐章判"这章有没有题没过"。
+
+`tutor_context()` 增加一句"诊断判 2 级、实测已降到 1 级"的事实（现在只说 challenged，没说等级变了）。
+
+### 4.5 `main.py`：两个接口的字段
+
+- `POST /quiz/{chapter_id}/submit`：返回里带上 `auto_done` 与 `profile`（变更列表）。
+- `GET /profile`：每段多 `diag_level` 与 `diag_evidence`；`skip` 改为按诊断算；`challenged` 改为"诊断 ≥2 且现值 <2"。
+
+### 4.6 前端两处文案
+
+- `learn.js` 答题结果块：有 `profile` 变更时加一行"第 1 段画像 1 → 2：3 章 9 题全过"；`auto_done` 时加一句"三题全过，这一章已标记学完（可撤销）"。
+- `learn.js` 画像页（现在 912~917 行的说明）：改成"等级按章节实测实时改写，摸底只负责开局定位；标**跳过中**的段只来自摸底判定"。
+
+### 4.7 回填脚本 `backend/rebuild_profile.py`
+
+```
+python backend/rebuild_profile.py --dry-run   # 只打印：段 / 现值 / 算出的值 / 依据
+python backend/rebuild_profile.py --apply
+```
+
+先 dry-run 再 apply。现有库 `profile_skills` 0 行，这次大概率什么都不用改；脚本的价值在于以后判分规则调整时能整表重算（`quiz_attempts` 是只增不改的，随时能重放）。
+
+## 5. 八条不变式
+
+1. `quiz_attempts` 只增不改（`flagged` 除外）——回写是派生，不是改写历史。
+2. `status` 由系统只升不降（自动标 done 只做 todo/learning → done，不反向回落）；撤销是用户显式触发，不受此约束。
+3. 等级为 `None` 时一行都不写。
+4. 等级没变时一行都不写（`updated_at` 保持）。
+5. 判定不使用模型。模型只参与单题判分（`grade_with_model`），不参与"这一段几级"。
+6. 读接口不写库：`GET /profile`、`GET /course`、`style_hint` 全都不触发回写。
+7. 没题库的章不参与升 2；没有 payload 的旧库不因解析失败而报错。
+8. 过期（≥30 天）的实测允许被新诊断覆盖；未过期的实测不被覆盖。
+
+## 6. 测试
+
+新增 `backend/test_profile_sync.py`，离线、临时库、不调模型。按场景分组：
+
+| 组 | 场景 | 期望 |
+|---|---|---|
+| 空 | 一题没答 | 十段全是 0，`changed` 全 False |
+| 抬 1 | 答满一章且全过，其余未测 | 该段 1（从 0 抬），不跳到 2 |
+| 抬 2 | 该段每章 3 题全过 | 2，`source='quiz'`，依据含"3 章 9 题" |
+| 抬 3 | 再加：该段开放题 ≥1 道且全部 `grader='local'` | 3 |
+| 卡 3 | 同上但有一道开放题 `grader='model'` | 停在 2 |
+| 降 | 诊断 2 级后，一章答满且有题没过 | 1，依据点名那一章，`challenged` 为真 |
+| 不动 | 只答了两题且都对 | 等级不变，`changed` 为 False |
+| 取最近 | 先全过（2），再重做答错（1），再答对（2） | 依次 2 → 1 → 2 |
+| 幂等 | 同一份作答连续同步两次 | 第二次 `changed=False`，`updated_at` 不变 |
+| 不覆盖 | 有实测且未过期时重测诊断 | 该段仍是 `source='quiz'` 的结论 |
+| 可覆盖 | 把该行 `updated_at` 改成 40 天前后重测诊断 | 诊断接管 |
+| 跳过 | 实测把诊断的 2 级降成 1 | `skip_stages` 仍返回该段（跳过权归诊断），但 `mark_skipped` 把没过的那章排除 |
+| 没题库 | 模拟某章无题库 | 该段不给 2 |
+| 自动完成 | 三题全过 | `status` 变 `done`，`auto_done=True` |
+| 不降级 | 全过后重做答错 | `status` 仍是 `done`，`mastery` 降 1 |
+| 撤销 | 全过后手动撤销，再答一题 | 再次变 `done` |
+| 计划 | 全过 5 章前后各跑一次 `schedule.build`（90 分钟/天） | 17 天 1320 分钟 → 14 天 1120 分钟 |
+| 旧库 | 删掉 `diagnostics` 行只留 `profile_skills` | 不抛错，`skip` 退回按行判定 |
+
+要改的既有断言：
+
+- `test_profile.py:151`「s1 等级没被改写（画像只记结论）」——这条正是要被推翻的旧约定，改成"实测没过 → 等级降为 1，来源改章节实测"。
+- `test_profile.py:145 test_challenged` 的其他断言随之调整（`challenged` 的判据从"level≥2 且有失败章"改成"诊断≥2 且现值<2"）。
+- `test_quiz_api.py:122`「返回掌握度变更 changed=False」不受影响（新增键是加法的），但要补一条"返回里带 profile 变更"。
+- `test_quiz_mastery.py:120`「三题全过后不动 status」——与 2.4 直接冲突，改成"自动标 done，撤销可回退"；
+  想保留原断言就在该用例里把 `quiz.AUTO_DONE_ON_QUIZ` 置 False。
+- `test_quiz_mastery.py:152` 起的重做用例要按新顺序重排（全过 → done、答错 → mastery 1 但 status 仍 done）。
+
+回归：`test_quiz.py`、`test_quiz_mastery.py`、`test_quiz_api.py`、`test_quiz_db.py`、`test_quiz_page.py`、
+`test_course.py`、`test_course_skip.py`、`test_profile.py`、`test_schedule.py`、`test_checks.py`。
+
+## 7. 实施顺序（四步，每步能单独验收）
+
+**第 1 步：只读证据层。** 加 `database.latest_attempts()` 与 `quiz.stage_stats()`，写脚本打印十段统计，对着真实数据核对。此步不动任何写路径，跑完删掉脚本也行。
+
+**第 2 步：判定与写库。** `profile.decide_level()` + `sync_quiz_levels()`，接进 `quiz.record()`，加自动 `done`。这一步做完，回路在半数场景已经通了。
+
+**第 3 步：口径收口。** `skip_stages()` 改读诊断、`overview()` 加 `diag_level`、`tutor_context()` 补一句、画像页文案改。
+
+**第 4 步：回填与提示。** `rebuild_profile.py`、答题后的变更提示、`/profile` 字段。
+
+每步结束都跑一遍相关测试；第 3 步会把 `test_profile.py` 打红，这是预期的，一起改。
+
+## 8. 验收标准（对着第 1 期）
+
+用一个脚本化场景验收，不用真机点：
+
+1. 空库 → `profile.overview()` 十段全 0，`schedule.build()`（90 分钟/天）33 章 / 1320 分钟 / **17 天**。
+2. 依次提交 s1 三章九题（全对）→ 画像第 1 段变 2（来源章节实测）、三章 `status=done`、
+   计划变 30 章 / 1200 分钟 / **15 天**。
+3. 重做 s1c2 的一道题答错 → 画像第 1 段降 1、`challenged` 为真、三章的 `status` 仍是 `done`（只升不降）、
+   计划不变（跳过权仍在诊断手里；已 done 的章本来就不排）。
+4. 再做一次摸底并全对 → 第 1 段仍是 1 级（实测未过期，优先）。
+5. 把该行 `updated_at` 改到 40 天前，再摸底全对 → 回到 2 级。
+
+这五条都过，才算"回路接上了"。
+
+## 9. 明确不做
+
+- 不改判分规则、不改题库、不动课程正文一个字。
+- 不做错题本、不做 FSRS 复习队列、不做每日一题（第 3 期）。
+- 不新增表、不新增列（`rebuild_profile.py` 重放已有 `quiz_attempts` 就够）。
+- 不改 `course_progress` 除 `status` 之外的任何字段的写入口。
+- 不让模型参与定级，也不让模型决定"这一段该不该跳过"。
+- 不做"今天"页——那是第 1 期第 2 步，等这一步的等级真的会动了再做才有意义。
+
+## 10. 风险与回滚
+
+| 风险 | 表现 | 处置 |
+|---|---|---|
+| 3 级讲得太省 | 有人被"一句话结论"敷衍，追问才展开 | `MAX_LEVEL_FROM_QUIZ` 改 2，一行回退 |
+| 自动标学完让人意外 | 答完题进度条自己动了 | 结果块明说 + 撤销仍有效；不做静默 |
+| 一次答错降级 | 用户觉得被否定 | 只降 1 级、依据点名到章；讲法上 1 级与 0 级同一套规则，实际影响仅是"不再当你会" |
+| 回填把结论改乱 | 历史数据被重算 | 先 `--dry-run`；`profile_skills` 可按 `source` 整表重算，没有不可逆写入 |
+
+回滚方式：把 `sync_quiz_levels` 的调用点去掉，画像立刻回到"只由诊断写"的旧行为；已写入的行不影响功能，只是 `source='quiz'` 暂时没人更新。
+
+---
+
+## 附：第 1 期还剩什么
+
+这一步做完，"画像会动"和"计划会跟着动"就成立了。第 1 期原定的另外两块，按顺序是：
+
+1. **「今天」页**（3 件事 + 1 道复习题）：排期数据已经够，缺的是一个"只回答今天做什么"的入口，以及把逾期、复习、新章合成一张卡片的规则。
+2. **计划读画像**：严格说本方案已经覆盖一半（自动 done 会让计划变短），剩下的是"诊断判可跳过的段在计划里怎么呈现"——现在只是不排，没有任何一句解释。
+
+这两块各自值得单独一份方案，不建议和回写混在一次改动里。
