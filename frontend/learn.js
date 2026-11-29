@@ -611,6 +611,9 @@ function syncQuizToCourse(quizState, mastery) {
     };
   }
   if (chapter && mastery) chapter.mastery = mastery.after;
+  // 三题全过会自动标学完：目录与「下一步」卡片读的是 status，
+  // 不等 loadCourse 回来先就地改一下，否则会闪一帧「还没学完」。
+  if (chapter && quizState && quizState.auto_done) chapter.status = 'done';
 }
 
 async function submitQuizItem(item, root, button) {
@@ -644,12 +647,22 @@ async function submitQuizItem(item, root, button) {
     const masteryNote = result.mastery && result.mastery.changed
       ? `<p class="q-mastery">掌握度 ${result.mastery.before} → ${result.mastery.after}：${escapeHtml(result.mastery.reason)}</p>`
       : '';
+    // 状态是系统替用户改的，就必须明说，不能让它自己变：进度条凭空跳一格
+    // 比改错更让人不信任。撤销入口在目录里，这里只说事实 + 去哪退。
+    const doneNote = result.quiz && result.quiz.auto_done
+      ? '<p class="q-mastery">三题全过，这一章已标记学完（在目录里可以改回未学完）。</p>'
+      : '';
+    // 画像等级变了也要说：它是「讲多深」的依据，用户看不见就会觉得回答忽深忽浅。
+    const profileNotes = ((result.quiz && result.quiz.profile) || [])
+      .filter((row) => row.changed)
+      .map((row) => `<p class="q-mastery">画像 · ${escapeHtml(row.title)} ${row.before} → ${row.after} 级：${escapeHtml(row.reason)}</p>`)
+      .join('');
     resultBox.innerHTML = `
       <div class="q-score">${result.score} 分 · ${result.passed ? '通过' : '没过'}${
         result.grader === 'model' ? ' · 这题交给模型复核过' : ''}</div>
       <p>${escapeHtml(result.detail || '')}</p>
       ${result.explain ? `<p class="q-explain">${escapeHtml(result.explain)}</p>` : ''}
-      ${masteryNote}`;
+      ${masteryNote}${doneNote}${profileNotes}`;
 
     const badgeHost = root.querySelector('.q-stem');
     const old = badgeHost.querySelector('.q-badge');
@@ -910,9 +923,11 @@ function renderProfile(data) {
 
     <div class="pf-list">${rows}</div>
     <p class="diag-note">等级：未测 → 听过 → 能写 → 能讲。摸底只有选择题和填空题，最高判到「能写」；
-      「能讲」得靠章节里的开放题。标<b>跳过中</b>的段，推荐会绕开它们。标<b>实测没过</b>的，
-      是诊断说你会、但章节题没做对——那几章已经重新排回推荐，跳不过去了。
-      结论超过 ${data.stale_days} 天仍在使用，但会打上<b>该复核</b>。
+      「能讲」得靠章节里的开放题全过、且都由本地规则判过。
+      等级会随章节实测改写——答满一章还错就降下来，所以摸底只负责开局定位；
+      但<b>跳过</b>只由摸底决定：标<b>跳过中</b>的段，推荐会绕开它们；标<b>实测没过</b>的，
+      是诊断说你会、但章节题没做对，那一章会排回推荐。实测超过 ${data.stale_days} 天没更新，
+      下一次摸底就能接管；摸底的结论超过 ${data.stale_days} 天仍在使用，但会打上<b>该复核</b>。
       对话也按这份等级挑讲法：入门先打个比方、术语第一次出现就解释，能写直接给定义和代码，
       能讲只说结论和取舍；等级本身不会出现在回答里。</p>
 

@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from database import list_course_progress, list_profile_skills, quiz_pass_summary
+from database import list_course_progress, quiz_pass_summary
 
 CURRICULUM_ROOT = Path(__file__).resolve().parent.parent / "curriculum"
 DEFAULT_COURSE = "agent-dev"
@@ -136,21 +136,34 @@ SKIP_LEVEL = 2
 def skip_stages(course_id: str = DEFAULT_COURSE) -> dict:
     """诊断判定可以跳过的阶段：{stage: {"level", "evidence"}}。
 
-    只读画像表，不读 course_progress——诊断刻意不写进度（理由见 profile.py），
-    所以「跳过」只能是推荐层的一个过滤条件，绝不能表现成「这些章学完了」。
-    没测过时返回空字典，推荐行为与加这个功能之前完全一致。
+    **只认诊断的结论，不认画像现值。** 这一点必须写死，因为画像现在会被章节实测
+    改写（`profile.sync_quiz_levels`）：
+    - 实测把 2 级降成 1 级 → 若这里读现值，整段 3~4 章会突然被拉回计划，
+      用户只是答错几题，却要多学一整段；
+    - 实测把 0 级抬到 2 级 → 若这里读现值，这一段**没测过的章**也会被标成可跳过，
+      拿"一章全过"去换整段的跳过权，没有依据。
+
+    跳过权是摸底那次判断给的一次性授权，实测只改"讲多深"。两条规则各自独立，
+    界面上也是这么说的（"摸底诊断判定这几个阶段他已经会了"）。
+
+    没测过时返回空字典，推荐行为与加这个功能之前完全一致；画像表不存在也不抛错——
+    decorate 是刷目录的必经路径，抛一次整页就打不开。
     """
     try:
-        rows = list_profile_skills(course_id)
+        import profile as profile_lib
+        levels = profile_lib.diagnostic_levels(course_id)
     except Exception:
-        # 画像表还没建好（旧库未迁移）：当作没测过，推荐照旧。
-        # 这里必须兜住——decorate 是刷目录的必经路径，抛一次整页就打不开。
         return {}
-    return {
-        stage: {"level": int(row.get("level") or 0), "evidence": row.get("evidence") or ""}
-        for stage, row in rows.items()
-        if int(row.get("level") or 0) >= SKIP_LEVEL
-    }
+    skipped = {}
+    for stage, row in (levels or {}).items():
+        level = int(row.get("level") or 0)
+        if level < SKIP_LEVEL:
+            continue
+        correct, total = row.get("correct"), row.get("total")
+        evidence = ("诊断卷 %d/%d 题答对" % (correct, total)) \
+            if total is not None else "诊断判 %d 级" % level
+        skipped[stage] = {"level": level, "evidence": evidence}
+    return skipped
 
 
 def mark_skipped(chapters: list, skipped_stages: dict, answered: dict | None = None) -> list:
@@ -396,11 +409,15 @@ def tutor_context(course_id: str, chapter_id: str | None = None) -> str:
             "%s %d 级「%s」（%s）" % (row["title"], row["level"], row["label"],
                                      row["source_label"] or "来源不明")
             for row in measured))
-    # 实测推翻的那几段必须点出来，否则导师会照着「2 级」继续劝他跳过
+    # 实测把诊断的结论打下来的那几段必须点出来：导师看到「能力画像：s1 1 级」会照
+    # 1 级讲，但如果不知道「摸底本来判你会」，就会漏掉「他以为自己会、其实有坑」这层。
     challenged = [row for row in rows if row.get("challenged")]
     if challenged:
-        lines.append("其中 %s 诊断判了 2 级，但章节实测有题没过，那几章已经重新排回推荐，"
-                     "别再劝他跳过。" % "、".join(row["title"] for row in challenged))
+        lines.append("其中 %s 摸底判了 %d 级，但章节实测有题没过、已降到现在的等级，"
+                     "别再当他会这一段。" % (
+                         "、".join("%s（%d 级）" % (row["title"], row.get("diag_level") or 0)
+                                  for row in challenged),
+                         int(challenged[0].get("diag_level") or 0)))
 
     nxt = course.get("next")
     if nxt and course.get("next_fallback"):

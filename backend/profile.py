@@ -31,11 +31,31 @@ SOURCE_LABELS = {"diagnostic": "摸底诊断", "quiz": "章节实测", "manual":
 STALE_DAYS = 30
 
 
+def _kept_by_quiz(skill):
+    """这一行是不是「未过期的实测结论」——是的话，诊断不许覆盖它。
+
+    两条理由，缺一条都会出错：
+    - 实测（每段 6~12 题、含开放题）比诊断（每段 2 题、只有选择填空）更可信；
+      2 道粗测题顶掉刚打回来的 1 级，用户会觉得「我刚答错三题它当没看见」；
+    - 但实测也会过期。放了三个月的结论拿来做决定，就是拿旧事实判现在，
+      所以过了 `STALE_DAYS` 允许新诊断接手。
+    """
+    if (skill or {}).get("source") != "quiz":
+        return False
+    age = _days_since(skill.get("updated_at"))
+    return age is not None and age < STALE_DAYS
+
+
 def apply(diagnostic, scored, answers, course_id):
     """存一次诊断，并按阶段覆盖画像。返回给界面看的摘要。
 
     payload 存每题作答而不是只存分数：以后判分规则改了，要能用同一份作答
     重跑一遍，看结论差在哪。只存分数的话，历史数据永远没法复核。
+
+    覆盖不是无条件的：某段已有未过期的实测结论时，只存这次的作答（payload），
+    不改那一行的等级（理由见 `_kept_by_quiz`）。返回的 `levels` 是**生效后**的
+    现实——被保留的那段会带 `kept: True` 和实测的等级，界面才不会显示一个
+    根本没写进去的分数。
     """
     payload = json.dumps(
         {"answers": answers, "stages": scored.get("stages") or {}},
@@ -45,10 +65,27 @@ def apply(diagnostic, scored, answers, course_id):
         course_id, scored.get("total") or 0, scored.get("correct") or 0, payload,
     )
 
+    try:
+        existing = database.list_profile_skills(course_id)
+    except Exception:
+        existing = {}  # 旧库没这张表：按「没有任何实测」处理
+
     levels = {}
     for stage, row in (scored.get("stages") or {}).items():
         level = int(row.get("level") or 0)
         evidence = "诊断卷 %d/%d 题答对" % (row.get("correct") or 0, row.get("total") or 0)
+        current = existing.get(stage) or {}
+        if _kept_by_quiz(current):
+            kept = max(0, min(3, int(current.get("level") or 0)))
+            levels[stage] = {
+                "level": kept,
+                "label": LEVEL_LABELS.get(kept, ""),
+                "correct": int(row.get("correct") or 0),
+                "total": int(row.get("total") or 0),
+                "evidence": current.get("evidence") or "",
+                "kept": True,
+            }
+            continue
         database.upsert_profile_skill(course_id, stage, level, evidence, "diagnostic")
         levels[stage] = {
             "level": level,
@@ -56,6 +93,7 @@ def apply(diagnostic, scored, answers, course_id):
             "correct": int(row.get("correct") or 0),
             "total": int(row.get("total") or 0),
             "evidence": evidence,
+            "kept": False,
         }
 
     return {
@@ -94,6 +132,169 @@ def summary(course_id):
     }
 
 
+# ---------- 实测回写：章节自测也能改等级 ----------
+#
+# 断点在哪儿：`apply()` 是全仓唯一写 profile_skills 的地方，而它只被摸底诊断调用；
+# 章节自测走 `quiz.record()`，只写 quiz_attempts 和 course_progress.mastery。
+# 于是跳章、讲解口径、导师上下文读到的永远是开学那 10 个数字。
+#
+# 这一节补第二条证据链，并把「谁说了算」定死：
+# - 实测（每段 6~12 题，含开放题）是第一证据；摸底只是开局定位，不随时重置；
+# - 等级只管「讲多深」，跳过权仍归摸底（见 course.skip_stages）；
+# - 判定不碰模型：模型只判单题，不判「这一段几级」。
+
+# 实测能给到的最高级。3 级会把讲法压成「一句结论 + 最多三条」，
+# 拿一次模型抬分去换这个风险不对等，所以开到 3 但要求开放题全部由本地规则判过。
+MAX_LEVEL_FROM_QUIZ = 3
+
+
+def decide_level(stats, current=0):
+    """按章节实测判这一段几级。纯函数：不读库、不写库、不看模型。
+
+    `stats` 是 `quiz.stage_stats()` 的一行，`current` 是画像现值。
+    返回 `(level, reason)`；`level` 为 `None` 表示「证据不够，不动」。
+
+    六条按顺序判，命中即停（顺序本身就是规则，别改成集合判断）：
+
+    1. 一题没答 → 不动。0 级表示「没测过」，不是「不会」；
+    2. 有章**答满**且没过 → 1。这条优先于「别的章全过」：一段里既有全过的章、
+       又有答满还错的章，说明底线不牢，给 2 是虚的。只降不升的理由也在这——
+       3 级会把讲法压到最省，一次答满还错就不该继续最省；
+    3. 每章都有题库且每章全过，且开放题齐全由本地规则判过 → 3；
+    4. 每章都有题库且每章全过 → 2；
+    5. 至少一章全过 → `max(现值, 1)`。不直接给 1：他已经全过一章，
+       不能因为「别的章还没测」把他的 2 级打下来；
+    6. 其余（答过但没答满一章、也没答错）→ 不动。
+
+    第 2 条要求「答满」，是因为半章里错一题不足以否定整段——
+    与掌握度那边 `mastery_target` 的取舍一致，两处口径别分叉。
+    """
+    current = max(0, min(3, int(current or 0)))
+    if int(stats.get("answered") or 0) <= 0:
+        return None, ""
+
+    rows = stats.get("chapter_rows") or []
+    failed = [row for row in rows if row.get("complete") and row.get("failed")]
+    if failed:
+        head = failed[0]
+        detail = "%s 有题没过（%d/%d）" % (
+            head.get("id"), head.get("passed") or 0, head.get("total") or 0)
+        if len(failed) > 1:
+            detail += "，另有 %d 章" % (len(failed) - 1)
+        return 1, "章节实测：" + detail
+
+    with_quiz = int(stats.get("with_quiz") or 0)
+    full = int(stats.get("full") or 0)
+    passed = int(stats.get("passed") or 0)
+    if with_quiz > 0 and full >= with_quiz:
+        rubric = int(stats.get("rubric") or 0)
+        local = int(stats.get("rubric_local_passed") or 0)
+        if MAX_LEVEL_FROM_QUIZ >= 3 and rubric >= 1 and local >= rubric:
+            return 3, "章节实测：%d 章 %d 题全过，%d 道开放题均由规则判过" % (
+                full, passed, rubric)
+        return 2, "章节实测：%d 章 %d 题全过" % (full, passed)
+
+    if full >= 1:
+        chapters = int(stats.get("chapters") or 0)
+        tested = int(stats.get("tested") or 0)
+        untested = max(0, chapters - tested)
+        started = max(0, tested - full)
+        detail = "%d 章全过" % full
+        if untested:
+            detail += "，另 %d 章未测" % untested
+        if started:
+            detail += "，%d 章答过但没答满" % started
+        return max(current, 1), "章节实测：" + detail
+
+    return None, ""
+
+
+def sync_quiz_levels(course_id, chapter_id=""):
+    """按实测重算一至十段的等级，只写真的变了的行。返回变更列表。
+
+    `chapter_id` 只用来排查「是哪次作答触发的」，不缩小判定范围——
+    等级是段级的，只拿一章算会得出错的结论（例如同段另一章答满还错，就漏判了）。
+
+    三条写库纪律，缺一条画像就不可信：
+    - 等级没变**不写**：`updated_at` 不能被每次答题刷掉，否则 `stale` 永远不触发；
+    - `source` 只在真的改写时写 `quiz`；不动等级就不动来源（诊断写的字样留着）；
+    - 每次重读现值，所以同一份作答连判两次，第二次 `changed` 全是 False。
+
+    返回 `[{stage, title, before, after, changed, reason}]`，
+    只含「判定有结论」的段，给答题结果里的提示用。
+    """
+    import quiz as quiz_lib  # 局部导入：quiz 顶部 import 了 course，而 course 又用本模块
+
+    stats = quiz_lib.stage_stats(course_id)
+    try:
+        skills = database.list_profile_skills(course_id)
+    except Exception:
+        skills = {}  # 旧库没这张表：当作全未测，不能因此让答题接口 500
+
+    changes = []
+    for stage_id, row in stats.items():
+        current = int((skills.get(stage_id) or {}).get("level") or 0)
+        level, reason = decide_level(row, current)
+        if level is None:
+            continue
+        changed = level != current
+        if changed:
+            database.upsert_profile_skill(course_id, stage_id, level, reason, "quiz")
+        changes.append({
+            "stage": stage_id,
+            "title": row.get("title") or stage_id,
+            "before": current,
+            "after": level,
+            "changed": changed,
+            "reason": reason,
+        })
+    return changes
+
+
+def diagnostic_levels(course_id):
+    """最近一次诊断每段的结论：`{stage: {level, correct, total}}`。
+
+    为什么要单独解 payload：`profile_skills` 会被实测改写，改写之后「诊断当初判了
+    几级」就没地方看了；而跳过权只归诊断（见 `course.skip_stages`），
+    等级一降又不能让整段被拉回计划，所以必须留住诊断那一份结论。
+
+    解不出来（旧库 payload 为空、格式变了）就退回读 `source='diagnostic'` 的行；
+    两者都没有就返回 `{}`，调用方按「没测过」处理，不抛错。
+    """
+    try:
+        last = database.latest_diagnostic(course_id)
+    except Exception:
+        last = None
+    if last and last.get("payload"):
+        try:
+            payload = json.loads(last["payload"])
+            stages = (payload or {}).get("stages") or {}
+        except (ValueError, TypeError, AttributeError):
+            stages = {}
+        levels = {}
+        for stage, row in stages.items():
+            try:
+                levels[str(stage)] = {
+                    "level": max(0, min(3, int(row.get("level") or 0))),
+                    "correct": int(row.get("correct") or 0),
+                    "total": int(row.get("total") or 0),
+                }
+            except (TypeError, ValueError):
+                continue
+        if levels:
+            return levels
+
+    try:
+        rows = database.list_profile_skills(course_id)
+    except Exception:
+        return {}
+    return {
+        stage: {"level": int(row.get("level") or 0), "correct": None, "total": None}
+        for stage, row in rows.items()
+        if (row.get("source") or "") == "diagnostic"
+    }
+
+
 # ---------- 画像页：10 个阶段各自什么水平 ----------
 
 def _days_since(text):
@@ -124,10 +325,12 @@ def _last_diagnostic(course_id):
 def overview(course_id):
     """画像页要的全部事实：每个阶段判几级、凭什么、什么时候测的、实测推没推翻。
 
-    只读不写。这里刻意**不重算等级**——等级是 `apply()` 当时写下的结论，
+    只读不写。这里刻意**不重算等级**——等级是写入时留下的结论，
     重算会让「上次测出什么」随着规则调整而变，画像就没有对照价值了。
-    实测的部分只作为证据并列出来（覆盖几章、过几章、哪章没过），
-    要不要让它改判等级是另一件事，得单独定。
+
+    实测的结论已经写进 `level`（`sync_quiz_levels`），所以这里要同时给出
+    `diag_level`：诊断当初判了几级。两者不一致时，界面才说得清
+    「摸底说你会，章节实测打回来了」——只给一个 `level` 是看不出这件事的。
     """
     import quiz as quiz_lib  # 局部导入：quiz 顶部 import 了 course
 
@@ -138,6 +341,10 @@ def overview(course_id):
         skills = database.list_profile_skills(course_id)
     except Exception:
         skills = {}  # 旧库未迁移：当成全未测，页面不能因此打不开
+    try:
+        diag = diagnostic_levels(course_id)
+    except Exception:
+        diag = {}
     try:
         totals = quiz_lib.quiz_totals(course_id)
     except Exception:
@@ -175,6 +382,15 @@ def overview(course_id):
         level = max(0, min(3, int(skill.get("level") or 0)))
         source = skill.get("source") or ""
         age = _days_since(skill.get("updated_at"))
+        diag_row = diag.get(stage_id) or {}
+        diag_level = max(0, min(3, int(diag_row.get("level") or 0)))
+        diag_evidence = ""
+        if diag_row:
+            if diag_row.get("total") is not None:
+                diag_evidence = "诊断卷 %d/%d 题答对" % (
+                    diag_row.get("correct") or 0, diag_row.get("total") or 0)
+            else:
+                diag_evidence = "诊断判 %d 级" % diag_level
         rows.append({
             "id": stage_id,
             "no": index + 1,
@@ -186,8 +402,11 @@ def overview(course_id):
             "source_label": SOURCE_LABELS.get(source, ""),
             "updated_at": skill.get("updated_at"),
             "age_days": age,
-            # 跳过线只看等级，和 course.skip_stages 同一个常量，不在别处再写一遍 2
-            "skip": level >= course_lib.SKIP_LEVEL,
+            "diag_level": diag_level,
+            "diag_evidence": diag_evidence,
+            # 跳过权只归诊断：实测把等级降下来不能把整段拉回计划，
+            # 也不能反过来把没测过的章说成可跳过（见 course.skip_stages）
+            "skip": diag_level >= course_lib.SKIP_LEVEL,
             "quiz": {
                 "chapters": len(own),
                 "with_quiz": with_quiz,
@@ -195,9 +414,10 @@ def overview(course_id):
                 "fully_passed": fully,
                 "failed": failed,
             },
-            # 「诊断说会，实测没过」：这些章已经被 mark_skipped 排除在跳过之外，
-            # 画像上必须显式标出来，否则用户看到 2 级却还被推回这一章会以为坏了
-            "challenged": level >= course_lib.SKIP_LEVEL and failed > 0,
+            # 「诊断说会，现在不会了」：判据是诊断≥2 且现值更低。
+            # 不能写成「level≥2 且实测没过」——等级已经被实测降下来了，
+            # 那个写法永远为假，这行提示就再也不会出现。
+            "challenged": diag_level >= course_lib.SKIP_LEVEL and level < diag_level,
             "stale": bool(level > 0 and age is not None and age >= STALE_DAYS),
         })
 

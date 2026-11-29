@@ -148,7 +148,12 @@ def test_challenged():
     take_chapter_quiz("s1c1", right=False)
     rows = stage_rows(profile.overview(COURSE))
     check("s1 被标 challenged", rows["s1"]["challenged"] is True, rows["s1"])
-    check("s1 等级没被改写（画像只记结论）", rows["s1"]["level"] == 2, rows["s1"]["level"])
+    # 旧约定是「画像只记诊断结论」，现在实测会改写等级（profile.sync_quiz_levels）。
+    # 这一条是刻意翻过来的：答满一章还错，就不该继续挂着 2 级。
+    check("实测把 s1 降成 1 级", rows["s1"]["level"] == 1, rows["s1"]["level"])
+    check("来源改成章节实测", rows["s1"]["source_label"] == "章节实测", rows["s1"]["source_label"])
+    check("依据点名那一章", "s1c1" in rows["s1"]["evidence"], rows["s1"]["evidence"])
+    check("诊断的结论仍然留着", rows["s1"]["diag_level"] == 2, rows["s1"].get("diag_level"))
     # s1 这一段三章现在都有题库，所以覆盖是「3 章有题、1 章答过」
     check("覆盖度记了 3 章题库 1 章答过", rows["s1"]["quiz"]["with_quiz"] == 3
           and rows["s1"]["quiz"]["tested"] == 1, rows["s1"]["quiz"])

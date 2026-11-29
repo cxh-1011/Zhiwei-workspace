@@ -261,6 +261,9 @@ python backend/rebuild_profile.py --apply
 
 **第 2 步：判定与写库。** `profile.decide_level()` + `sync_quiz_levels()`，接进 `quiz.record()`，加自动 `done`。这一步做完，回路在半数场景已经通了。
 
+> **已完成（2026-11-29）**，落地细节见第 12 节。顺带提前做了第 3 步的三处口径
+> （跳过权、`challenged`、诊断不覆盖未过期实测）——不做的话，回路一通就自相矛盾。
+
 **第 3 步：口径收口。** `skip_stages()` 改读诊断、`overview()` 加 `diag_level`、`tutor_context()` 补一句、画像页文案改。
 
 **第 4 步：回填与提示。** `rebuild_profile.py`、答题后的变更提示、`/profile` 字段。
@@ -391,3 +394,81 @@ s2    3   3       1     0     1(s2c1)  9     3     0     1       0         0 未
 `test_quiz_api` 31、`test_quiz_page` 50 全过。
 
 下一步（第 2 步）可以直接拿 `stage_stats` 写 `decide_level()`——分级表的输入已经齐了。
+
+## 12. 第 2 步落地记录（判定与写库）
+
+回路接通了：答完章自测 → `profile_skills` 会被改写 → 画像页、导师、讲解口径立刻跟着变。
+真实库仍是 0 行（没人做过题），所以线上现象不变，变的是「一答就有反应」。
+
+### 12.1 三分级判在哪
+
+| 位置 | 内容 |
+|---|---|
+| `profile.decide_level(stats, current)` | 纯函数，六条顺序判，返回 `(level \| None, reason)` |
+| `profile.sync_quiz_levels(course_id, chapter_id="")` | 遍历十段，只写真的变了的行，`source="quiz"` |
+| `quiz.mark_done_if_passed()` + `AUTO_DONE_ON_QUIZ` | 三题全过 → `status=done`，返回「这次是不是刚翻」 |
+| `quiz.record()` | 末尾串起来：mastery → auto_done → profile |
+
+`decide_level` 的六条（顺序即规则，别改成集合判断）：
+
+1. 一题没答 → 不动；
+2. **有章答满且没过 → 1**（优先于「别的章全过」——一段里既有全过又有答满还错，
+   说明底线不牢，给 2 是虚的；这条也是唯一能把 3 级降下来的路径）；
+3. 每章都有题库、每章全过、开放题齐全由本地规则判过 → 3；
+4. 每章都有题库、每章全过 → 2；
+5. 至少一章全过 → `max(现值, 1)`；
+6. 其余（答过但没答满、也没答错）→ 不动。
+
+第 2 条要求「答满」，和 `mastery_target` 的取舍保持一致：半章里错一题不足以否定整段。
+实测也确认了这条必要——`probe_profile` 原来只答错第一题，画像**不动**（1/3 未答满），
+改成三题全错才降级。
+
+### 12.2 写库的三条纪律（都有测试钉着）
+
+- 等级没变不写：`updated_at` 不能被每次答题刷掉，否则 `stale` 永远不触发；
+- `source` 只在真改写时写 `quiz`，不动等级就不动来源；
+- 幂等：同一份作答连判两次，第二次 `changed` 全 False、`updated_at` 不变。
+
+### 12.3 顺带收口的三处（本来排在第 3 步，不提前会自相矛盾）
+
+| 位置 | 改成 | 为什么必须现在改 |
+|---|---|---|
+| `course.skip_stages()` | 读 `profile.diagnostic_levels()`，旧库退回 `source='diagnostic'` 的行 | 还读 `profile_skills.level` 的话，实测降级会让**整段 3~4 章被拉回计划**；实测升级又会把**没测过的章**标成可跳过 |
+| `profile.overview()` 的 `challenged` | 「诊断 ≥2 且现值更低」，并新增 `diag_level`/`diag_evidence` | 旧判据「level≥2 且有失败章」在等级被降下来之后**永远为假**，提示再也不会出现 |
+| `profile.apply()` | 某段已有未过期的实测（`source='quiz'` 且 < 30 天）时，只存 payload、不覆盖那一行 | 否则重测一次摸底就把刚打回来的等级盖掉，用户会觉得「我刚答错它当没看见」 |
+
+`apply()` 返回的 `levels` 现在是**生效后**的现实：被保留的那段带 `kept: True` 和实测等级。
+诊断的每题作答照样进 payload，随时能重放对拍。
+
+`tutor_context()` 那句也改了：从「那几章已经重新排回推荐」改成
+「摸底判了 N 级，但章节实测有题没过、已降到现在的等级，别再当他会这一段」——
+跳过权仍在摸底手里，说「排回推荐」是错的（只有没过的那一章会被排除）。
+
+### 12.4 前端补的两句（不做静默）
+
+- 答题结果块：`auto_done` 时加「三题全过，这一章已标记学完（在目录里可以改回未学完）」；
+  `profile` 有变更时逐条加「画像 · 工具调用 0 → 1 级：章节实测：1 章全过，另 3 章未测」。
+- 画像页说明重写：等级随实测改写、跳过只归摸底、实测 30 天没更新就让位给下一次摸底。
+
+`syncQuizToCourse()` 顺手把 `chapter.status='done'` 就地改掉，免得 `loadCourse()` 回来前
+目录闪一帧「还没学完」。
+
+### 12.5 验证
+
+| 层 | 结果 |
+|---|---|
+| 新增 `test_profile_sync.py` | 53 项：六条判级、半章不动、一章全过另一章答满错（按 1 级）、取最近、幂等、没题库、诊断不覆盖未过期实测 / 过期后接管、跳过权、自动完成、排期变短、答错不倒退 |
+| `test_quiz_mastery.py` | 47 项：新增「自动标 done 只翻一次」「撤销后能再标」「关掉开关回旧行为」 |
+| `test_quiz_api.py` | 33 项：接口带回 `auto_done` 与 `profile` |
+| `test_profile.py` | 82 项：`challenged` 与「实测降级、来源改写、诊断结论仍留」按新语义改过 |
+| 全量后端 | 38 个测试文件全过 |
+| 端到端（临时库 + 无头 Edge） | `probe_profile.py` 23 项：诊断判 2 → 三题全错 → 画像降 1、来源变章节实测、页面写「实测没过」；`probe_quiz_result.py` 16 项：页面里真点三次提交 → 结果块出现「已标记学完」「画像 · 工具调用 0 → 1 级」、`/course` 里 status 变 done |
+
+真实 `chats.db` 四张表仍是 0 行——测试全程走临时库（`serve.py` + `SMOKE_DB`）。
+
+### 12.6 第 3/4 步还剩什么
+
+- 第 3 步：`overview` 已经带了 `diag_level`，剩下的是前端把「诊断 2 级 / 现 1 级」并排画出来
+  （现在只有 challenged 标签），以及 `style_hint` 是否要在提示里区分「实测降下来的」。
+- 第 4 步：`rebuild_profile.py`（整表重算 + `--dry-run`）、`POST /quiz/.../submit` 顶层字段、
+  画像页文案再对一遍。

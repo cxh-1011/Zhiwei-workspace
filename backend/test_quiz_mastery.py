@@ -116,8 +116,10 @@ def test_all_pass_promotes():
     check("掌握度升到 2", state["mastery"]["after"] == 2, state["mastery"])
     check("记录里写了变更", state["mastery"]["changed"] is True)
     check("库里是 2", database.list_course_progress(COURSE)[CHAPTER]["mastery"] == 2)
-    # 判分不该顺手改「学没学过」
-    check("不动 status", (database.list_course_progress(COURSE)[CHAPTER]["status"]) == "todo")
+    # 三题全过 → 自动标学完。这条推翻了旧约定（「答完题不等于学完」），
+    # 理由在 quiz.AUTO_DONE_ON_QUIZ 的注释里：排期只认 status，不写就等于白考。
+    check("自动标学完", database.list_course_progress(COURSE)[CHAPTER]["status"] == "done")
+    check("返回值说明这次翻成了 done", state["auto_done"] is True, state["auto_done"])
 
 
 def test_fail_demotes_but_keeps_progress():
@@ -179,6 +181,46 @@ def test_manual_done_cap():
     check("只答对一题：仍是 1 级", quiz.manual_done_mastery(CHAPTER) == 1)
 
 
+def test_auto_done_and_undo():
+    print("\n[自动标学完：只翻一次，撤销后还能再标]")
+    reset_db()
+    state = answer_all(correct=True)
+    check("第一次全过就标 done",
+          database.list_course_progress(COURSE)[CHAPTER]["status"] == "done")
+    check("第一次返回值说刚翻了", state["auto_done"] is True, state["auto_done"])
+
+    first = items()[0]
+    _, again = quiz.record(CHAPTER, first, own(first))
+    check("已经是 done 时不重复报「刚标了」", again["auto_done"] is False, again["auto_done"])
+
+    wrong = items()[1]
+    _, relapsed = quiz.record(CHAPTER, wrong, "zzz")
+    check("答错不把 done 退回去",
+          database.list_course_progress(COURSE)[CHAPTER]["status"] == "done")
+    check("答错时不会报刚标完", relapsed["auto_done"] is False)
+
+    # 用户点撤销 → 再答对 → 又会标上（显式操作压过推断，推断也能再接手）
+    database.set_course_progress(COURSE, CHAPTER, status="todo")
+    _, retry = quiz.record(CHAPTER, wrong, own(wrong))
+    check("撤销后答对会再标一次", retry["auto_done"] is True, retry["auto_done"])
+    check("库里回到 done",
+          database.list_course_progress(COURSE)[CHAPTER]["status"] == "done")
+
+
+def test_auto_done_switch_off():
+    print("\n[开关关掉：回到旧行为，答满也不动 status]")
+    reset_db()
+    quiz.AUTO_DONE_ON_QUIZ = False
+    try:
+        state = answer_all(correct=True)
+        check("auto_done 为假", state["auto_done"] is False)
+        check("status 仍是 todo",
+              database.list_course_progress(COURSE)[CHAPTER]["status"] == "todo")
+        check("掌握度照旧升到 2", state["mastery"]["after"] == 2)
+    finally:
+        quiz.AUTO_DONE_ON_QUIZ = True
+
+
 def test_chapter_without_quiz():
     print("\n[没有题库的章]")
     reset_db()
@@ -230,6 +272,8 @@ def main_():
         test_retry_and_relapse()
         test_level3_not_downgraded()
         test_manual_done_cap()
+        test_auto_done_and_undo()
+        test_auto_done_switch_off()
         test_chapter_without_quiz()
         test_cross_course_isolation()
         test_return_shape()

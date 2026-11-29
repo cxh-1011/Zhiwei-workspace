@@ -140,10 +140,12 @@ def test_mastery_flow():
     check("三题全过后升到 2", last["mastery"]["after"] == 2, last["mastery"])
     check("状态里三题都过", last["quiz"]["passed"] == 3, last["quiz"]["passed"])
 
-    # 判分不该改「学没学过」
+    # 三题全过 → 自动标学完（见 quiz.AUTO_DONE_ON_QUIZ）
     catalog = api.get("/course").json()
     chapter = next(c for c in catalog["chapters"] if c["id"] == CHAPTER)
-    check("判分不动 status", chapter["status"] == "todo", chapter["status"])
+    check("三题全过自动标 done", chapter["status"] == "done", chapter["status"])
+    check("接口带回 auto_done", last["quiz"]["auto_done"] is True, last["quiz"].get("auto_done"))
+    check("接口带回画像变更", isinstance(last["quiz"].get("profile"), list), last["quiz"].get("profile"))
     check("课程接口带出 mastery=2", chapter["mastery"] == 2, chapter["mastery"])
 
     relapsed = submit(api, 0, "Z").json()

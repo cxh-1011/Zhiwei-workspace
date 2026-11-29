@@ -564,6 +564,8 @@ def stage_stats(course_id=DEFAULT_COURSE):
     - `rubric` / `rubric_local_passed`：已作答的开放题道数，以及其中
       「过了且由本地规则判的」道数。两者相等才允许升到 3 级——模型抬分
       不可复现，不能拿来换「一句话结论」这种最省的讲法
+    - `chapter_rows`：逐章明细（`total/answered/passed/complete/full/failed`）。
+      段的合计数说不出「哪一章几分之几没过」，判级的依据文案要用它
 
     「最近一次」由 `database.latest_attempts()` 保证，与 `chapter_state`、
     `quiz_pass_summary` 同一口径（按 (章,题) 取 MAX(id)）。之前过、后来答错，
@@ -599,6 +601,7 @@ def stage_stats(course_id=DEFAULT_COURSE):
             "tested": 0, "full": 0, "failed": 0, "failed_chapters": [],
             "items": 0, "answered": 0, "passed": 0,
             "rubric": 0, "rubric_local_passed": 0,
+            "chapter_rows": [],
         }
 
     stages = {}
@@ -623,11 +626,25 @@ def stage_stats(course_id=DEFAULT_COURSE):
         row["passed"] += passed
         row["rubric"] += int(seen.get("rubric") or 0)
         row["rubric_local_passed"] += int(seen.get("rubric_local_passed") or 0)
+        full = total > 0 and answered >= total and passed >= total
+        # 章级明细单列一份：判级要点名「哪一章没过、几分之几」，
+        # 只有段的合计数是说不出原因的。
+        row["chapter_rows"].append({
+            "id": chapter_id,
+            "total": total,
+            "answered": answered,
+            "passed": passed,
+            "rubric": int(seen.get("rubric") or 0),
+            "rubric_local_passed": int(seen.get("rubric_local_passed") or 0),
+            "complete": total > 0 and answered >= total,
+            "full": full,
+            "failed": answered > passed,
+        })
         if total > 0:
             row["with_quiz"] += 1
         if answered > 0:
             row["tested"] += 1
-        if total > 0 and answered >= total and passed >= total:
+        if full:
             row["full"] += 1
         if answered > passed:
             row["failed"] += 1
@@ -641,7 +658,7 @@ def record(chapter_id, item, answer, seconds=0, course_id=DEFAULT_COURSE, result
 
     把「判分」和「写库」放在一个函数里，是为了让调用方不可能只做一半：
     判了不记，用户下次重做时系统不认账；记了不判，库里全是假分数。
-    掌握度回写也挂在这里——漏调一次，判分就退化成一次性对话。
+    掌握度回写、自动标学完、画像回写都挂在这里——漏调一次，判分就退化成一次性对话。
     """
     result = result or grade(item, answer)
     database.add_quiz_attempt(
@@ -655,6 +672,11 @@ def record(chapter_id, item, answer, seconds=0, course_id=DEFAULT_COURSE, result
     )
     state = chapter_state(chapter_id, course_id)
     state["mastery"] = apply_mastery(chapter_id, state, course_id)
+    state["auto_done"] = mark_done_if_passed(chapter_id, state, course_id)
+
+    # 画像回写。局部导入：profile 依赖 quiz，顶部导入会成环。
+    import profile as profile_lib
+    state["profile"] = profile_lib.sync_quiz_levels(course_id, chapter_id=chapter_id)
     return result, state
 
 
@@ -665,6 +687,36 @@ def record(chapter_id, item, answer, seconds=0, course_id=DEFAULT_COURSE, result
 
 QUIZ_MASTERY = 2      # 本章题目全部通过
 MANUAL_MASTERY = 1    # 手点「学完」，但没有判分证据
+
+# 三题全过 → 这一章自动算学完。
+#
+# 这条推翻了原约定（database.set_course_progress 的注释曾写「答完题不等于学完」），
+# 理由很实际：排期只认 course_progress.status（course._is_passed），
+# 只要不写 status，答满 33 章 99 道题、题题全对，计划里那 33 章照样一天一章排着，
+# 实测回写就只改了显示、没改任何决定。
+#
+# 留开关：想守住「学完是用户的声明」就置 False，判定逻辑不用动。
+# 撤销按钮仍然有效——那是用户显式操作，永远压过推断。
+AUTO_DONE_ON_QUIZ = True
+
+
+def mark_done_if_passed(chapter_id, state=None, course_id=DEFAULT_COURSE):
+    """三题全过就把这一章标成 done，返回「这次是不是刚翻成 done」。
+
+    只升不降：答错不把 done 打回 todo（`apply_mastery` 也只降 mastery、不动 status）。
+    返回 False 的三种情况要分清，前端靠它决定要不要提示：
+    开关关着、没答满、本来就是 done——都不能说「刚帮你标了学完」。
+    """
+    if not AUTO_DONE_ON_QUIZ:
+        return False
+    state = state or chapter_state(chapter_id, course_id)
+    if mastery_target(state) != QUIZ_MASTERY:
+        return False
+    entry = database.list_course_progress(course_id).get(chapter_id) or {}
+    if entry.get("status") == "done":
+        return False
+    database.set_course_progress(course_id, chapter_id, status="done")
+    return True
 
 
 def mastery_target(state):
