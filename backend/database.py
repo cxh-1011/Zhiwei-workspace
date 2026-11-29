@@ -997,6 +997,34 @@ def list_quiz_attempts(course_id, chapter_id=None, item_id=None, limit=50):
     ]
 
 
+def latest_attempts(course_id):
+    """每道题最近一次作答，一次查全：[{chapter_id, item_id, kind, passed, grader, created_at}]。
+
+    与 `quiz_pass_summary`、`quiz.chapter_state` 同一口径（按 (章, 题) 取 MAX(id)）——
+    口径必须一致，否则「目录是绿的、画像说没过」这种自相矛盾迟早出现。
+
+    比 `list_quiz_attempts` 多带 kind 与 grader：判「这一段能不能升到 3 级」要看
+    开放题是不是由本地规则判过的，这两个字段 quiz_attempts 里本来就有，
+    不用回头读题库文件，也不用新增列。
+
+    只读。给 `quiz.stage_stats()` 用，一次查完，不在循环里按章查。
+    """
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute(
+        "SELECT chapter_id, item_id, kind, passed, grader, created_at FROM quiz_attempts "
+        "WHERE course_id=? AND id IN "
+        "(SELECT MAX(id) FROM quiz_attempts WHERE course_id=? GROUP BY chapter_id, item_id) "
+        "ORDER BY chapter_id, item_id",
+        (course_id, course_id),
+    ).fetchall()
+    conn.close()
+    return [
+        {"chapter_id": r[0], "item_id": r[1], "kind": r[2] or "", "passed": bool(r[3]),
+         "grader": r[4] or "local", "created_at": r[5]}
+        for r in rows
+    ]
+
+
 def quiz_pass_summary(course_id):
     """{chapter_id: {"answered": 答过几题, "passed": 过了几题}}，一次查全。
 

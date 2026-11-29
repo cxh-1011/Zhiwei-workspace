@@ -256,6 +256,9 @@ python backend/rebuild_profile.py --apply
 
 **第 1 步：只读证据层。** 加 `database.latest_attempts()` 与 `quiz.stage_stats()`，写脚本打印十段统计，对着真实数据核对。此步不动任何写路径，跑完删掉脚本也行。
 
+> **已完成（2026-11-29）**，落地细节见第 11 节。真实库输出：33 章 / 99 题 / 全部 0，
+> `profile_skills` 0 行——与"画像停在开学第一天"的判断一致。测试 `test_quiz_stats.py` 42 项。
+
 **第 2 步：判定与写库。** `profile.decide_level()` + `sync_quiz_levels()`，接进 `quiz.record()`，加自动 `done`。这一步做完，回路在半数场景已经通了。
 
 **第 3 步：口径收口。** `skip_stages()` 改读诊断、`overview()` 加 `diag_level`、`tutor_context()` 补一句、画像页文案改。
@@ -308,3 +311,83 @@ python backend/rebuild_profile.py --apply
 2. **计划读画像**：严格说本方案已经覆盖一半（自动 done 会让计划变短），剩下的是"诊断判可跳过的段在计划里怎么呈现"——现在只是不排，没有任何一句解释。
 
 这两块各自值得单独一份方案，不建议和回写混在一次改动里。
+
+## 11. 第 1 步落地记录（只读证据层）
+
+先接证据，再定等级。这一步一个字都没写库：`profile_skills`、`course_progress`、
+`quiz_attempts` 的行数在各用例里都断言过前后不变。
+
+### 11.1 两个新函数
+
+| 位置 | 签名 | 说明 |
+|---|---|---|
+| `database.py`（`list_quiz_attempts` 之后） | `latest_attempts(course_id)` | 每道题最近一次：`chapter_id / item_id / kind / passed / grader / created_at`。按 (章,题) 取 `MAX(id)`，与 `quiz_pass_summary`、`chapter_state` 同一口径 |
+| `quiz.py`（`chapter_state` 之后） | `stage_stats(course_id=DEFAULT_COURSE)` | 十段统计，`{stage: {...}}` |
+
+`stage_stats` 的字段（比第 4.2 节多两个，都是读的时候顺手带的）：
+
+| 字段 | 含义 |
+|---|---|
+| `id` / `title` | 段 id 与标题 |
+| `chapters` / `chapter_ids` | 这一段几章、分别是哪些（课程树的事实） |
+| `with_quiz` | 其中有题库的章数。**升 2 级必须看它**，没有题库的章不能拿来换「这一段会了」 |
+| `tested` | 至少答过一题的章数 |
+| `full` | 每道题最近一次都过的章数 |
+| `failed` / `failed_chapters` | 答过的题里有没过的章数、这些章的 id（按课程顺序，给依据文案点名） |
+| `items` / `answered` / `passed` | 整段题数、已答、已过 |
+| `rubric` / `rubric_local_passed` | 已作答的开放题道数；其中**过了且** `grader='local'` 的道数 |
+
+两处口径写在代码注释里，避免下一步自由发挥：
+
+- `rubric` 数的是「已作答的开放题」，不是「通过了的」——按没过的题不该被算进「全部由规则判过」；
+- `rubric_local_passed` 要求「过了 **且** 本地判」，所以第 3 级的条件是
+  `full == with_quiz` 且 `rubric >= 1` 且 `rubric_local_passed >= rubric`。模型把 60 抬到 80 的那种自然不满足。
+
+### 11.2 打印脚本
+
+`backend/show_quiz_stats.py`（长期留着，是「画像为什么不更新」这个问题的自查入口）：
+
+```
+../.venv/Scripts/python.exe show_quiz_stats.py            # 十段表格 + 合计
+../.venv/Scripts/python.exe show_quiz_stats.py --json     # 给对拍用
+../.venv/Scripts/python.exe show_quiz_stats.py --chapter s1c2   # 一章的逐题明细
+```
+
+真实库输出（`chats.db`，33 章 99 题，一题没答）：
+
+```
+阶段  章  有题库  考过  全过  有没过  题数  已答  已过  开放题  本地判过  画像现值
+s1    3   3       0     0     0       9     0     0     0       0         0 未测
+...
+合计：99 题，已答 0，已过 0
+一题都没答过——画像仍是摸底那一份，这是当前状态，不是脚本出错。
+```
+
+有作答时（临时库造的场景：s1 三章全过、s2c1 全错）：
+
+```
+s1    3   3       3     3     0        9     9     9     3       3         0 未测
+s2    3   3       1     0     1(s2c1)  9     3     0     1       0         0 未测
+```
+
+`画像现值` 这一列恒为 0 未测，正是这一步要证明的事：证据已经有了，但没人拿它去改等级。
+
+### 11.3 两条已知边界（写在这里，免得当成 bug 查）
+
+- **题库删改题后旧作答仍算数**：`stage_stats` 只用 `quiz_totals` 数题、不逐章 parse 题库（33 个文件各
+  validate 一次太重）。所以手工删掉一题后，那题的旧作答还会被算进 `answered`。只发生在改题库的时候，
+  届时重跑一次摸底比留一套逐题对齐逻辑划算。
+- **章挂到未声明的段**：课程树里 `stage` 写了十段之外的 id 时，`stage_stats` 会给它新建一行而不是丢数据。
+  正常情况下不会出现，出现时宁可多一行也不能让统计少章。
+
+### 11.4 测试
+
+`backend/test_quiz_stats.py`，42 项，离线、临时库、不调模型：空库基数（33 章 / 99 题）、
+每题取最近一次、字段完整、不跨课程、与 `quiz_pass_summary` 同口径、答两题不算全过、
+三题全过、全过后答错（`failed_chapters` 点名）、开放题 grader 两种、同段两章、不串段、只读。
+
+回归：`test_quiz` 146、`test_quiz_db` 88、`test_quiz_mastery` 36、`test_course` 62、
+`test_course_skip` 55、`test_profile` 79、`test_schedule` 99、`test_checks` 174、
+`test_quiz_api` 31、`test_quiz_page` 50 全过。
+
+下一步（第 2 步）可以直接拿 `stage_stats` 写 `decide_level()`——分级表的输入已经齐了。

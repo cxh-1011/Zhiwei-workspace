@@ -26,7 +26,7 @@ import unicodedata
 from pathlib import Path
 
 import database
-from course import CURRICULUM_ROOT, DEFAULT_COURSE
+from course import CURRICULUM_ROOT, DEFAULT_COURSE, load_course
 
 # 每题得分到这条线才算过。70 而不是 60：rubric 题按要点算分，
 # 三分之二命中恰好是 67，还没到「基本都说到」的程度。
@@ -544,6 +544,96 @@ def chapter_state(chapter_id, course_id=DEFAULT_COURSE, quiz=None):
         "last_at": attempts[0]["created_at"] if attempts else None,
         "items": rows,
     }
+
+
+def stage_stats(course_id=DEFAULT_COURSE):
+    """按阶段汇总章节实测证据：{stage: {...}}。只读，不判级、不写库。
+
+    给 `profile.decide_level()` 当输入，也是「画像为什么不更新」这个问题的
+    唯一事实来源——想核对自己到底答成什么样，跑 `show_quiz_stats.py` 就行。
+
+    字段口径：
+    - `chapters` / `chapter_ids`：这一段有几章（课程树的事实）
+    - `with_quiz`：其中有题库的章数。没有题库的章不能拿来换「这一段会了」，
+      所以升降级判定必须看这个数，而不是 `chapters`
+    - `tested`：至少答过一题的章数
+    - `full`：每道题最近一次都过的章数
+    - `failed`：答过的题里有没过的章数；`failed_chapters` 按课程顺序列出 id，
+      用来在依据文案里点名（「s1c2 有题没过（2/3）」）
+    - `items` / `answered` / `passed`：整段的题数、已答、已过
+    - `rubric` / `rubric_local_passed`：已作答的开放题道数，以及其中
+      「过了且由本地规则判的」道数。两者相等才允许升到 3 级——模型抬分
+      不可复现，不能拿来换「一句话结论」这种最省的讲法
+
+    「最近一次」由 `database.latest_attempts()` 保证，与 `chapter_state`、
+    `quiz_pass_summary` 同一口径（按 (章,题) 取 MAX(id)）。之前过、后来答错，
+    这里就按没过算。
+
+    刻意不逐章 `load_quiz`：33 个文件各 parse + validate 太重，而这里只需要
+    「一共几题」。代价是手工删改题库后旧作答仍算数——那只发生在改题库的时候，
+    届时重跑一次摸底比留一套复杂的对齐逻辑更省事。
+    """
+    course_data = load_course(course_id)
+    totals = quiz_totals(course_id)
+    attempts = database.latest_attempts(course_id)
+
+    # 先把作答按章折叠一次，避免在章的循环里反复扫全量
+    by_chapter = {}
+    for attempt in attempts:
+        row = by_chapter.setdefault(
+            attempt["chapter_id"],
+            {"answered": 0, "passed": 0, "rubric": 0, "rubric_local_passed": 0},
+        )
+        row["answered"] += 1
+        if attempt["passed"]:
+            row["passed"] += 1
+        if attempt["kind"] == "rubric":
+            row["rubric"] += 1
+            if attempt["passed"] and attempt["grader"] == "local":
+                row["rubric_local_passed"] += 1
+
+    def blank_stage(stage_id, title=""):
+        return {
+            "id": stage_id, "title": title,
+            "chapters": 0, "chapter_ids": [], "with_quiz": 0,
+            "tested": 0, "full": 0, "failed": 0, "failed_chapters": [],
+            "items": 0, "answered": 0, "passed": 0,
+            "rubric": 0, "rubric_local_passed": 0,
+        }
+
+    stages = {}
+    for stage in course_data.get("stages") or []:
+        stage_id = str(stage.get("id") or "")
+        stages[stage_id] = blank_stage(stage_id, stage.get("title") or "")
+
+    for chapter in course_data.get("chapters") or []:
+        chapter_id = chapter.get("id")
+        stage_id = str(chapter.get("stage") or "")
+        # 课程树里章挂到了未声明的段：不丢数据，按这个 id 新建一行
+        row = stages.setdefault(stage_id, blank_stage(stage_id))
+        total = int(totals.get(chapter_id) or 0)
+        seen = by_chapter.get(chapter_id) or {}
+        answered = int(seen.get("answered") or 0)
+        passed = int(seen.get("passed") or 0)
+
+        row["chapters"] += 1
+        row["chapter_ids"].append(chapter_id)
+        row["items"] += total
+        row["answered"] += answered
+        row["passed"] += passed
+        row["rubric"] += int(seen.get("rubric") or 0)
+        row["rubric_local_passed"] += int(seen.get("rubric_local_passed") or 0)
+        if total > 0:
+            row["with_quiz"] += 1
+        if answered > 0:
+            row["tested"] += 1
+        if total > 0 and answered >= total and passed >= total:
+            row["full"] += 1
+        if answered > passed:
+            row["failed"] += 1
+            row["failed_chapters"].append(chapter_id)
+
+    return stages
 
 
 def record(chapter_id, item, answer, seconds=0, course_id=DEFAULT_COURSE, result=None):
