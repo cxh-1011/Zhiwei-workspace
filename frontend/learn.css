@@ -817,6 +817,14 @@ button { cursor: pointer; }
 }
 .plan-card small { display: block; color: #7a82c0; font-size: 9px; letter-spacing: .06em; }
 .plan-card b { display: block; margin-top: 3px; color: #3d4590; font-size: 10.5px; font-weight: 500; line-height: 1.55; }
+/* 今天这两章分别在几级。比正文小一号：是补充，不是第二句结论。 */
+.plan-card .plan-tip {
+  display: block;
+  margin-top: 4px;
+  color: #6b73b3;
+  font-size: 9.5px;
+  line-height: 1.5;
+}
 .plan-card button {
   margin-top: 7px;
   padding: 5px 9px;
@@ -911,11 +919,15 @@ button { cursor: pointer; }
 .plan-date { color: var(--muted); font-size: 10.5px; }
 .plan-day-min { margin-left: auto; color: var(--muted); font-size: 10.5px; }
 
-.plan-item { display: flex; align-items: center; gap: 9px; padding: 8px 12px; border-top: 1px solid var(--line-2); }
+/* 一行两项：标题 + 元信息（段名 · 等级 · 怎么学）。
+   改成两行是因为等级那句话塞不进标题右侧——390 宽下标题只剩 120px，
+   加个胶囊就等于让标题折成三行。 */
+.plan-item { display: flex; align-items: flex-start; gap: 9px; padding: 8px 12px; border-top: 1px solid var(--line-2); }
 .plan-day-head + .plan-item { border-top: 0; }
 .plan-no {
   flex: 0 0 18px;
   height: 18px;
+  margin-top: 1px;
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -923,8 +935,9 @@ button { cursor: pointer; }
   color: #6b7280;
   font-size: 9.5px;
 }
+.plan-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .plan-title {
-  flex: 1;
+  flex: none;
   padding: 0;
   border: 0;
   background: transparent;
@@ -934,7 +947,8 @@ button { cursor: pointer; }
   line-height: 1.5;
 }
 .plan-title:hover { color: var(--accent); }
-.plan-min { color: var(--muted); font-size: 10.5px; }
+.plan-meta { color: var(--muted-2, #8b91a8); font-size: 10px; line-height: 1.45; }
+.plan-min { margin-top: 1px; color: var(--muted); font-size: 10.5px; }
 .plan-act {
   padding: 3px 8px;
   border: 1px solid var(--line);
@@ -944,7 +958,7 @@ button { cursor: pointer; }
   font-size: 10.5px;
 }
 .plan-act:hover { border-color: #c9d0f4; color: var(--accent); }
-.plan-flag.ok { color: var(--ok); font-size: 10.5px; }
+.plan-flag.ok { margin-top: 1px; color: var(--ok); font-size: 10.5px; }
 .plan-item.done .plan-title { color: var(--muted); text-decoration: line-through; }
 .plan-item.done .plan-no { background: var(--ok-soft); color: var(--ok); }
 .plan-item.late { background: #fffaf2; }

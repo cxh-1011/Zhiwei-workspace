@@ -328,9 +328,11 @@ function planCardHtml() {
       <button id="planGo">看看排期</button>
     </div>`;
   }
+  const tip = todayLevelLine(todayGroup);
   return `<div class="plan-card ready">
     <small>学习排期 · ${end ? `预计 ${end} 收尾` : `${left} 章待学`}</small>
     <b>${count ? `今天 ${count} 章 · 还剩 ${left} 章` : `今天没有安排 · 还剩 ${left} 章`}</b>
+    ${tip ? `<span class="plan-tip">${escapeHtml(tip)}</span>` : ''}
     <button id="planGo">查看排期</button>
   </div>`;
 }
@@ -900,6 +902,47 @@ async function openProfile() {
 // 不能只写数字——1 级对新人没有意义，等级名才是他记得住的词
 const LEVEL_TEXT = { 0: '未测', 1: '听过', 2: '能写', 3: '能讲' };
 
+// 排期上每行只说「这一段该怎么学」，一个动作就够。
+// 画像页那段解释不能搬过来：一天两行、十几张日卡，每行挂三句说明就没人读了。
+const LEVEL_ACTION = { 1: '先读正文', 2: '先做题', 3: '只做自测' };
+
+/* 一行元信息：段名 · 等级 · 怎么学。
+   `stage_level` 是**现值**（章节自测改写过），`stage_diag_level` 是摸底那次判的。
+   两者不同时必须都说：只写「听过」，用户会以为画像没更新，其实是被自己答错打回来的。 */
+function levelMeta(item) {
+  const level = Number(item.stage_level) || 0;
+  const diag = Number(item.stage_diag_level) || 0;
+  const parts = [];
+  if (item.stage_title) parts.push(item.stage_title);
+  if (level) parts.push(LEVEL_TEXT[level] || '');
+  if (level && diag && diag !== level) parts.push(`诊断 ${LEVEL_TEXT[diag] || ''}`);
+  // 学完的章不再劝「先读正文」：那件事已经做完了
+  if (level && !item.done) parts.push(LEVEL_ACTION[level] || '');
+  return parts.filter(Boolean).join(' · ');
+}
+
+/* 今天这张卡上的一句话：今天这两章分别在几级。
+   同段合成一句（一天两章通常同段，重复段名是噪音），跨段就各报一个等级。 */
+function todayLevelLine(group) {
+  const items = ((group || {}).items || []).filter((item) => !item.done);
+  const seen = [];
+  items.forEach((item) => {
+    const level = Number(item.stage_level) || 0;
+    if (!level) return;
+    const key = `${item.stage}:${level}`;
+    if (seen.some((row) => row.key === key)) return;
+    seen.push({ key, title: item.stage_title || item.stage || '', level });
+  });
+  if (!seen.length) return '';
+  if (seen.length === 1) {
+    const row = seen[0];
+    return `${row.title} · ${LEVEL_TEXT[row.level]} · ${LEVEL_ACTION[row.level] || ''}`;
+  }
+  return seen.slice(0, 2)
+    .map((row) => `${row.title} ${LEVEL_TEXT[row.level]}`)
+    .join(' · ');
+}
+
 function renderProfile(data) {
   const stages = data.stages || [];
   const last = data.last;
@@ -1039,15 +1082,21 @@ async function openPlan() {
 }
 
 function planDayHtml(group) {
-  const items = (group.items || []).map((item) => `
+  const items = (group.items || []).map((item) => {
+    const meta = levelMeta(item);
+    return `
     <div class="plan-item ${item.done ? 'done' : ''} ${item.overdue ? 'late' : ''}">
       <span class="plan-no">${item.no}</span>
-      <button class="plan-title" data-open="${item.chapter_id}">${escapeHtml(item.title)}</button>
+      <div class="plan-main">
+        <button class="plan-title" data-open="${item.chapter_id}">${escapeHtml(item.title)}</button>
+        ${meta ? `<span class="plan-meta">${escapeHtml(meta)}</span>` : ''}
+      </div>
       <span class="plan-min">${item.minutes} 分钟</span>
       ${item.done
     ? '<span class="plan-flag ok">已学完</span>'
     : `<button class="plan-act" data-done="${item.chapter_id}">标记学完</button>`}
-    </div>`).join('');
+    </div>`;
+  }).join('');
   return `<div class="plan-day ${group.is_today ? 'today' : ''} ${group.is_past ? 'past' : ''}">
     <div class="plan-day-head">
       <b>${group.is_today ? '今天' : escapeHtml(group.weekday)}</b>
