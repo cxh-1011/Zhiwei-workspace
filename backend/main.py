@@ -63,6 +63,7 @@ from database import (
     delete_learning_plan, get_learning_plan, add_learning_tasks, list_learning_tasks,
     set_learning_task_status, delete_learning_task, replace_unfinished_learning_tasks,
     list_course_progress, set_course_progress, add_course_question, list_course_questions,
+    list_profile_skills,
     get_plan_settings, save_plan_settings, list_plan_slots, replace_plan_slots, delete_plan,
     set_project_check, delete_project, get_project as get_project_row,
 )
@@ -1442,7 +1443,31 @@ class PlanRescheduleRequest(BaseModel):
     strategy: str = Field("shift", max_length=16)
 
 
-def _plan_payload(course, settings_row, slots):
+def _stage_levels(course_id):
+    """每个阶段两个等级：现在几级、摸底当初判几级。
+
+    只给展示用，**不参与排期算术**。要排哪些章走 `course.skip_stages`，
+    它只认诊断快照——实测会把等级改写，若这里参与判定，
+    答错三题就能把整段拉回计划。这里读的是现值（`profile_skills.level`）。
+
+    两个都报，是因为「诊断 2 级、实测被打回 1 级」只给一个数字看不出真相，
+    用户会以为画像根本没更新。
+    """
+    try:
+        rows = list_profile_skills(course_id) or {}
+    except Exception:
+        rows = {}  # 旧库没这张表：当全未测，排期页不能因此打不开
+    current = {str(stage): int((row or {}).get("level") or 0) for stage, row in rows.items()}
+    try:
+        diag = profile_lib.diagnostic_levels(course_id) or {}
+    except Exception:
+        diag = {}
+    return current, {
+        str(stage): int((row or {}).get("level") or 0) for stage, row in diag.items()
+    }
+
+
+def _plan_payload(course, settings_row, slots, course_id=course_lib.DEFAULT_COURSE):
     """把课程、设置、槽位拼成前端要的形状。槽位里带上章节信息，
     前端不必再拿着一堆 id 去课程树里翻。"""
     today = date.today()
@@ -1450,6 +1475,8 @@ def _plan_payload(course, settings_row, slots):
     chapter_map = {c["id"]: c for c in chapters}
     progress = {c["id"]: {"status": c.get("status")} for c in chapters}
     settings = schedule_lib.normalize_settings(settings_row, today)
+    # 等级只贴在槽位上给前端讲「这段你已经到几级」，不算进分钟、不影响排几天。
+    levels, diag_levels = _stage_levels(course_id)
 
     items, groups = [], {}
     for slot in slots:
@@ -1462,6 +1489,7 @@ def _plan_payload(course, settings_row, slots):
         if not day:
             continue
         done = chapter.get("status") == "done"
+        stage = str(chapter.get("stage") or "")
         item = {
             "id": slot.get("id"),
             "day": slot["day"],
@@ -1470,7 +1498,12 @@ def _plan_payload(course, settings_row, slots):
             "chapter_id": chapter["id"],
             "no": chapter.get("no"),
             "title": chapter.get("title") or "",
+            "stage": stage,
             "stage_title": chapter.get("stage_title") or "",
+            # 现值与诊断值分开报，前端才能说「诊断 2 级 → 现 1 级」。
+            # 0 表示没测过，不是「0 级」。
+            "stage_level": levels.get(stage, 0),
+            "stage_diag_level": diag_levels.get(stage, 0),
             "minutes": int(slot.get("minutes") or 0),
             "done": done,
             "overdue": day < today and not done,
@@ -1516,7 +1549,8 @@ def get_plan(course_id: str = course_lib.DEFAULT_COURSE):
         course = course_lib.decorate(course_lib.load_course(course_id), course_id)
     except course_lib.CourseError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return _plan_payload(course, get_plan_settings(course_id), list_plan_slots(course_id))
+    return _plan_payload(course, get_plan_settings(course_id), list_plan_slots(course_id),
+                         course_id)
 
 
 @app.post("/plan/build")
@@ -1568,7 +1602,7 @@ def build_plan(data: PlanBuildRequest, course_id: str = course_lib.DEFAULT_COURS
         schedule_lib.signature(course, normalized["include_skipped"]),
     )
     saved = replace_plan_slots(course_id, result["slots"])
-    payload = _plan_payload(course, get_plan_settings(course_id), saved)
+    payload = _plan_payload(course, get_plan_settings(course_id), saved, course_id)
     payload["order_source"] = source
     payload["order_reason"] = reason
     return payload
@@ -1593,7 +1627,7 @@ def reschedule_plan(data: PlanRescheduleRequest, course_id: str = course_lib.DEF
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     saved = replace_plan_slots(course_id, result["slots"])
-    payload = _plan_payload(course, existing, saved)
+    payload = _plan_payload(course, existing, saved, course_id)
     payload["strategy"] = data.strategy
     payload["capacity"] = result["capacity"]
     payload["dropped"] = result["dropped"]

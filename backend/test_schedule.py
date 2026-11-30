@@ -349,6 +349,73 @@ def test_api():
           api.post("/plan/reschedule", json={"strategy": "shift"}).status_code == 404)
 
 
+# ---------- 槽位上的等级 ----------
+
+def test_stage_levels():
+    """等级贴在槽位上是为了讲清楚「这段你已经到几级」。
+
+    两条必须钉住：现值与诊断值分开报（否则「诊断 2 级被实测打回 1 级」
+    看不出来）；等级**不参与算术**（槽数、天数、顺序一个都不动）。
+    """
+    print("\n[槽位带等级：现值与诊断值分开，且不影响算术]")
+    import json
+    from fastapi.testclient import TestClient
+    import main as app_main
+
+    api = TestClient(app_main.app)
+    api.cookies.set(app_main.SESSION_COOKIE, app_main.create_session_token())
+
+    reset()
+    plain = api.post("/plan/build", json={"weekdays": "1,2,3,4,5,6,7",
+                                          "minutes": 90}).json()
+    check("没测过时每槽等级都是 0",
+          all(s["stage_level"] == 0 and s["stage_diag_level"] == 0
+              for s in plain["slots"]), plain["slots"][0])
+    check("槽里带段 id，前端不必再翻课程树",
+          plain["slots"][0]["stage"] == "s1" and plain["slots"][0]["stage_title"],
+          plain["slots"][0])
+
+    # 诊断判 s1~s3 = 2 级；随后 s3 被章节实测打回 1 级（真实链路里是 sync_quiz_levels）
+    database.save_diagnostic(COURSE, 6, 6, json.dumps({
+        "answers": {},
+        "stages": {s: {"level": 2, "correct": 2, "total": 2} for s in ("s1", "s2", "s3")},
+    }, ensure_ascii=False))
+    for stage in ("s1", "s2", "s3"):
+        database.upsert_profile_skill(COURSE, stage, 2, "诊断卷 2/2 题答对", "diagnostic")
+    database.upsert_profile_skill(COURSE, "s3", 1, "章节自测 1/3 题过", "quiz")
+
+    plan = api.get("/plan").json()
+    by_stage = {}
+    for slot in plan["slots"]:
+        by_stage.setdefault(slot["stage"], slot)
+    check("s1 现值 2 级、诊断也是 2 级",
+          (by_stage["s1"]["stage_level"], by_stage["s1"]["stage_diag_level"]) == (2, 2),
+          by_stage["s1"])
+    check("s3 现值 1 级、诊断仍是 2 级——一个数字看不出被实测打回",
+          (by_stage["s3"]["stage_level"], by_stage["s3"]["stage_diag_level"]) == (1, 2),
+          by_stage["s3"])
+    check("没测过的段是 0，不是「0 级」",
+          (by_stage["s4"]["stage_level"], by_stage["s4"]["stage_diag_level"]) == (0, 0),
+          by_stage["s4"])
+    check("改等级不改槽数（没重排就还是 33 章）",
+          len(plan["slots"]) == len(plain["slots"]) == 33, len(plan["slots"]))
+    check("改等级不改天数", plan["stats"]["days"] == plain["stats"]["days"],
+          (plan["stats"]["days"], plain["stats"]["days"]))
+
+    # 没有 diagnostics 行时，诊断值退回 source='diagnostic' 的画像行。
+    # 用 1 级来验：2 级会拿到跳过权、章根本不进槽位，就看不到这两个字段了。
+    reset()
+    database.upsert_profile_skill(COURSE, "s2", 1, "诊断卷 1/2 题答对", "diagnostic")
+    plan = api.post("/plan/build", json={"weekdays": "1,2,3,4,5,6,7",
+                                         "minutes": 90}).json()
+    s2 = next(s for s in plan["slots"] if s["stage"] == "s2")
+    check("没 payload 时诊断值从画像行回退",
+          (s2["stage_level"], s2["stage_diag_level"]) == (1, 1), s2)
+    check("1 级不给跳过权，章还在槽里",
+          sum(1 for s in plan["slots"] if s["stage"] == "s2") == 3,
+          sum(1 for s in plan["slots"] if s["stage"] == "s2"))
+
+
 def main():
     test_settings()
     test_classify()
@@ -360,6 +427,7 @@ def main():
     test_reschedule()
     test_summarize()
     test_api()
+    test_stage_levels()
     print("\n%d 通过，%d 失败" % (PASS, FAIL))
     if FAIL:
         sys.exit(1)
