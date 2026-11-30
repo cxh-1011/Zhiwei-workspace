@@ -705,11 +705,11 @@ button { cursor: pointer; }
 .pf-row { padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 9px; background: #fff; }
 /* 未测的段不隐藏：空白本身是信息——这十段里他还没测过哪几段 */
 .pf-row.empty { border-style: dashed; background: #fbfbfd; }
-.pf-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.pf-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 10px; }
 .pf-name { color: #2b3140; font-size: 12.5px; }
 .pf-lv { color: #5b63a8; font-size: 10.5px; }
 .pf-row.empty .pf-lv { color: var(--muted-2); }
-.pf-bar { display: block; height: 4px; margin: 7px 0 6px; border-radius: 3px; background: #eef0f8; overflow: hidden; }
+.pf-bar { position: relative; display: block; height: 4px; margin: 7px 0 6px; border-radius: 3px; background: #eef0f8; overflow: hidden; }
 .pf-bar i { display: block; height: 100%; background: #7b86e8; }
 .pf-meta { color: var(--muted); font-size: 10.5px; line-height: 1.75; }
 .pf-tag {
@@ -725,6 +725,17 @@ button { cursor: pointer; }
 .pf-tag.skip { border-color: #dcdef2; background: #f4f5ff; color: #5b63a8; }
 .pf-tag.warn { border-color: #f0dfd2; background: #fdf6f0; color: #a2603a; }
 .pf-tag.stale { border-color: #eee2c4; background: #fdfaef; color: #8a7635; }
+
+/* 摸底与实测不一致：并排写「诊断 能写 → 现 听过」。
+   条上那道刻痕记住摸底判到哪，刻痕右边被削掉的那截就是章节实测打下来的部分。
+   降级用示警色（和「实测没过」同一个棕），升级沿用原等级色，不动它。 */
+.pf-lv.shift { margin-left: auto; display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.pf-lv-was { color: var(--muted-2); }
+.pf-lv-arrow { color: var(--muted-2); font-size: 10px; }
+.pf-lv-now { font-weight: 500; }
+.pf-lv.shift.down .pf-lv-now { color: #a2603a; }
+.pf-bar u { position: absolute; top: -1px; bottom: -1px; width: 2px; margin-left: -1px; background: #c2c7d8; }
+.pf-bar u.down { background: #c8875f; }
 
 /* ---------- 摸底诊断页 ---------- */
 

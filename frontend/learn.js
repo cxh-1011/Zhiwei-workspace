@@ -876,6 +876,10 @@ async function openProfile() {
   }
 }
 
+// 等级名与后端 profile.LEVEL_LABELS 一致；并排对比时要拿它显示「诊断 能写 → 现 听过」，
+// 不能只写数字——1 级对新人没有意义，等级名才是他记得住的词
+const LEVEL_TEXT = { 0: '未测', 1: '听过', 2: '能写', 3: '能讲' };
+
 function renderProfile(data) {
   const stages = data.stages || [];
   const last = data.last;
@@ -884,7 +888,12 @@ function renderProfile(data) {
     const bar = Math.round((row.level / maxLevel) * 100);
     const parts = [];
     if (row.level > 0) {
-      parts.push(`${escapeHtml(row.source_label || '来源不明')} · ${escapeHtml(row.evidence || '没写依据')}`);
+      // 依据文案自己就以「章节实测：」开头，再拼来源标签会变成「章节实测 · 章节实测：…」
+      const evidence = String(row.evidence || '没写依据');
+      const sourceLabel = String(row.source_label || '');
+      parts.push(escapeHtml(sourceLabel && !evidence.startsWith(sourceLabel)
+        ? `${sourceLabel} · ${evidence}`
+        : (evidence || '没写依据')));
       const age = ageText(row.age_days);
       if (age) parts.push(age);
     } else {
@@ -895,24 +904,44 @@ function renderProfile(data) {
       // 覆盖度必须写出来：只答过 1 章就说「这阶段会了」，和答完 3 章不是一回事
       parts.push(`实测 ${quiz.tested}/${quiz.with_quiz} 章答过、全过 ${quiz.fully_passed} 章`);
     }
+    // 摸底判的和现在不一样时才并排画：只写一个等级看不出「被实测打回来了」
+    const shifted = row.diag_level !== row.level;
+    const lowered = row.level < row.diag_level;
+    const levelCell = shifted
+      ? `<span class="pf-lv shift${lowered ? ' down' : ' up'}" title="${escapeHtml(row.diag_evidence || '')}">` +
+        `<span class="pf-lv-was">诊断 ${escapeHtml(LEVEL_TEXT[row.diag_level] || '未测')}</span>` +
+        `<span class="pf-lv-arrow">→</span>` +
+        `<span class="pf-lv-now">现 ${escapeHtml(LEVEL_TEXT[row.level] || '未测')}</span></span>`
+      : `<span class="pf-lv">${escapeHtml(row.level ? row.label : '未测')}</span>`;
     const tags = [];
     if (row.challenged) tags.push('<span class="pf-tag warn">实测没过</span>');
     else if (row.skip) tags.push('<span class="pf-tag skip">跳过中</span>');
     if (row.stale) tags.push('<span class="pf-tag stale">该复核</span>');
-    return `<div class="pf-row${row.level ? '' : ' empty'}">
+    // 条上留一道刻痕记住摸底判到哪：光看「现 听过」不知道原来在「能写」
+    const diagMark = shifted
+      ? `<u aria-hidden="true" class="${lowered ? 'down' : 'up'}" style="left:${Math.round((row.diag_level / maxLevel) * 100)}%"></u>`
+      : '';
+    return `<div class="pf-row${row.level ? '' : ' empty'}" data-stage="${escapeHtml(row.id)}">
       <div class="pf-head">
         <span class="pf-name">${row.no}. ${escapeHtml(row.title)}</span>
-        <span class="pf-lv">${escapeHtml(row.level ? row.label : '未测')}</span>
+        ${levelCell}
       </div>
-      <span class="pf-bar"><i style="width:${bar}%"></i></span>
+      <span class="pf-bar"><i style="width:${bar}%"></i>${diagMark}</span>
       <div class="pf-meta">${parts.join(' · ')}${tags.join('')}</div>
     </div>`;
   }).join('');
+
+  // 页头给个总数：十行里哪几行被实测改过，不数一遍是看不出来的
+  const shiftedRows = stages.filter((row) => row.diag_level !== row.level);
+  const loweredRows = shiftedRows.filter((row) => row.level < row.diag_level);
 
   el('readerInner').innerHTML = `
     <div class="reader-top">
       <span class="stage-tag">能力画像</span>
       <span>${stages.length} 个阶段</span>
+      ${shiftedRows.length
+        ? `<span>·</span><span>${shiftedRows.length} 段被实测改写${loweredRows.length ? `（${loweredRows.length} 段降级）` : ''}</span>`
+        : ''}
       ${last ? `<span>·</span><span>最近摸底 ${escapeHtml(ageText(last.age_days) || last.at || '')}</span>` : ''}
     </div>
     <h1 class="diag-title">你现在会到哪</h1>
@@ -924,9 +953,11 @@ function renderProfile(data) {
     <div class="pf-list">${rows}</div>
     <p class="diag-note">等级：未测 → 听过 → 能写 → 能讲。摸底只有选择题和填空题，最高判到「能写」；
       「能讲」得靠章节里的开放题全过、且都由本地规则判过。
-      等级会随章节实测改写——答满一章还错就降下来，所以摸底只负责开局定位；
+      等级会随章节实测改写——答满一章还错就降下来，所以摸底只负责开局定位。
+      写成<b>诊断 能写 → 现 听过</b>的，就是摸底之后被章节题打回来的：冒号后面是现在的等级，
+      底下那行写着是哪一章没过。反过来<b>诊断 能写 → 现 能讲</b>是开放题做出来的升级。
       但<b>跳过</b>只由摸底决定：标<b>跳过中</b>的段，推荐会绕开它们；标<b>实测没过</b>的，
-      是诊断说你会、但章节题没做对，那一章会排回推荐。实测超过 ${data.stale_days} 天没更新，
+      那一章会排回推荐（整段不会）。实测超过 ${data.stale_days} 天没更新，
       下一次摸底就能接管；摸底的结论超过 ${data.stale_days} 天仍在使用，但会打上<b>该复核</b>。
       对话也按这份等级挑讲法：入门先打个比方、术语第一次出现就解释，能写直接给定义和代码，
       能讲只说结论和取舍；等级本身不会出现在回答里。</p>
