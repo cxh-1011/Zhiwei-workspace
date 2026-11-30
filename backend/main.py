@@ -1328,6 +1328,11 @@ def submit_quiz_answer(
         chapter_id, item, data.answer,
         seconds=data.seconds, course_id=course_id, result=result,
     )
+    # 两个副作用提到顶层：`quiz` 是「这一章的逐题状态」，这两个是「这次提交干了什么」。
+    # pop 掉而不是复制一份——同一件事留两份，迟早有一份忘记改。
+    state = dict(state)
+    auto_done = bool(state.pop("auto_done", False))
+    profile_changes = state.pop("profile", []) or []
     return {
         "item_id": item.get("id"),
         "score": result["score"],
@@ -1337,6 +1342,8 @@ def submit_quiz_answer(
         "explain": item.get("explain") or "",
         "quiz": state,
         "mastery": state.get("mastery"),
+        "auto_done": auto_done,
+        "profile_changes": profile_changes,
     }
 
 

@@ -144,8 +144,12 @@ def test_mastery_flow():
     catalog = api.get("/course").json()
     chapter = next(c for c in catalog["chapters"] if c["id"] == CHAPTER)
     check("三题全过自动标 done", chapter["status"] == "done", chapter["status"])
-    check("接口带回 auto_done", last["quiz"]["auto_done"] is True, last["quiz"].get("auto_done"))
-    check("接口带回画像变更", isinstance(last["quiz"].get("profile"), list), last["quiz"].get("profile"))
+    check("接口顶层带回 auto_done", last["auto_done"] is True, last.get("auto_done"))
+    check("接口顶层带回画像变更", isinstance(last.get("profile_changes"), list),
+          last.get("profile_changes"))
+    # 这两个是「这次提交干了什么」，不是章节状态，留在 quiz 里会让两处各存一份
+    check("quiz 里不再重复这两个键",
+          "auto_done" not in last["quiz"] and "profile" not in last["quiz"], last["quiz"].keys())
     check("课程接口带出 mastery=2", chapter["mastery"] == 2, chapter["mastery"])
 
     relapsed = submit(api, 0, "Z").json()

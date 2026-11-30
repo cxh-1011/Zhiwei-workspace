@@ -601,7 +601,7 @@ function collectAnswer(root, item) {
   return area ? area.value.trim() : '';
 }
 
-function syncQuizToCourse(quizState, mastery) {
+function syncQuizToCourse(quizState, mastery, autoDone) {
   const chapter = (state.course.chapters || []).find((c) => c.id === state.chapterId);
   if (chapter && quizState) {
     chapter.quiz = {
@@ -613,7 +613,7 @@ function syncQuizToCourse(quizState, mastery) {
   if (chapter && mastery) chapter.mastery = mastery.after;
   // 三题全过会自动标学完：目录与「下一步」卡片读的是 status，
   // 不等 loadCourse 回来先就地改一下，否则会闪一帧「还没学完」。
-  if (chapter && quizState && quizState.auto_done) chapter.status = 'done';
+  if (chapter && autoDone) chapter.status = 'done';
 }
 
 async function submitQuizItem(item, root, button) {
@@ -634,7 +634,7 @@ async function submitQuizItem(item, root, button) {
     // 整章状态用服务端回的覆盖，不在前端自己累加「过了几题」：
     // 一旦两边口径不同（比如重做把原来的过改成没过），目录灯就会说谎。
     state.chapter.quiz.state = result.quiz;
-    syncQuizToCourse(result.quiz, result.mastery);
+    syncQuizToCourse(result.quiz, result.mastery, result.auto_done);
     // 答错会让这一章退出「诊断跳过」、重新排回推荐，所以必须重拉课程树：
     // 只就地改灯的话，目录标签和下一步卡片会停在旧结论上，
     // 表现成「答错了一题，推荐还是绕开这一章」。
@@ -649,11 +649,11 @@ async function submitQuizItem(item, root, button) {
       : '';
     // 状态是系统替用户改的，就必须明说，不能让它自己变：进度条凭空跳一格
     // 比改错更让人不信任。撤销入口在目录里，这里只说事实 + 去哪退。
-    const doneNote = result.quiz && result.quiz.auto_done
+    const doneNote = result.auto_done
       ? '<p class="q-mastery">三题全过，这一章已标记学完（在目录里可以改回未学完）。</p>'
       : '';
     // 画像等级变了也要说：它是「讲多深」的依据，用户看不见就会觉得回答忽深忽浅。
-    const profileNotes = ((result.quiz && result.quiz.profile) || [])
+    const profileNotes = (result.profile_changes || [])
       .filter((row) => row.changed)
       .map((row) => `<p class="q-mastery">画像 · ${escapeHtml(row.title)} ${row.before} → ${row.after} 级：${escapeHtml(row.reason)}</p>`)
       .join('');
@@ -914,8 +914,10 @@ function renderProfile(data) {
         `<span class="pf-lv-now">现 ${escapeHtml(LEVEL_TEXT[row.level] || '未测')}</span></span>`
       : `<span class="pf-lv">${escapeHtml(row.level ? row.label : '未测')}</span>`;
     const tags = [];
+    // 两个标签可以同时成立：跳过权归摸底（整段仍可跳），实测只把没过的那一章拉回来。
+    // 写成 else if 会让「跳过中」消失，用户以为整段不跳了，而目录里另外几章还打着跳过标。
     if (row.challenged) tags.push('<span class="pf-tag warn">实测没过</span>');
-    else if (row.skip) tags.push('<span class="pf-tag skip">跳过中</span>');
+    if (row.skip) tags.push('<span class="pf-tag skip">跳过中</span>');
     if (row.stale) tags.push('<span class="pf-tag stale">该复核</span>');
     // 条上留一道刻痕记住摸底判到哪：光看「现 听过」不知道原来在「能写」
     const diagMark = shifted
@@ -957,7 +959,8 @@ function renderProfile(data) {
       写成<b>诊断 能写 → 现 听过</b>的，就是摸底之后被章节题打回来的：冒号后面是现在的等级，
       底下那行写着是哪一章没过。反过来<b>诊断 能写 → 现 能讲</b>是开放题做出来的升级。
       但<b>跳过</b>只由摸底决定：标<b>跳过中</b>的段，推荐会绕开它们；标<b>实测没过</b>的，
-      那一章会排回推荐（整段不会）。实测超过 ${data.stale_days} 天没更新，
+      那一章会排回推荐（整段不会）。两个标同时出现，就是整段仍可跳、只有没过的那一章被拉回，
+      依据里会点名是哪一章。实测超过 ${data.stale_days} 天没更新，
       下一次摸底就能接管；摸底的结论超过 ${data.stale_days} 天仍在使用，但会打上<b>该复核</b>。
       对话也按这份等级挑讲法：入门先打个比方、术语第一次出现就解释，能写直接给定义和代码，
       能讲只说结论和取舍；等级本身不会出现在回答里。</p>
