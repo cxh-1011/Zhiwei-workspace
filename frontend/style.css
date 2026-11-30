@@ -243,3 +243,15 @@
 .tool-menu .expert-toggle[data-state="off"]::after{content:'关'}
 .tool-menu .expert-toggle[data-state="on"]::after{content:'开';color:#b04a32}
 .tool-menu .expert-toggle[data-state="partial"]::after{content:'部分';color:#6a5fb0}
+
+/* 触控目标：和 learn.css 同一套口径，手指至少 40px。
+   这里管对话页——发送 30、附件 28（窄屏 27）、模式切换 30、
+   右上角按钮 32、历史面板的关闭 × 25。 */
+@media (max-width: 960px), (pointer: coarse) {
+  .send-button{min-height:40px}
+  .attach-button{min-height:40px}
+  .active-mode{min-height:40px}
+  .top-action{min-width:40px;min-height:40px}
+  .history-heading button{width:40px;height:40px}
+  .mode-picker button{min-height:40px}
+}

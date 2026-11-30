@@ -541,6 +541,10 @@ button { cursor: pointer; }
     transition: transform .22s ease;
   }
   .toc.open { transform: none; }
+  /* 目录变成抽屉之后，得能自己关掉。原先只有 `.tutor .toc-close` 会显示，
+     目录这颗 × 一直 display:none —— HTML 里有、JS 也绑了 closeDrawers，
+     就是 CSS 没让它出现，手机上只能靠点遮罩退出。 */
+  .toc .toc-close { display: grid; }
   .overall { display: none; }
   .reader-inner { padding: 22px 18px 80px; }
   .reader-actions { margin-right: -18px; margin-left: -18px; padding-right: 18px; padding-left: 18px; }
@@ -1249,4 +1253,62 @@ button { cursor: pointer; }
 @media (max-width: 720px) {
   .proj { margin-top: 20px; padding: 13px 13px 11px; }
   .proj-act { padding: 3px 7px; }
+}
+
+/* ---------- 触控目标 ---------- */
+
+/* 鼠标的落点是一个像素，手指的落点是十来毫米：iOS HIG 给 44pt，Material 给
+   48dp，两家都把 40 当下限。这套页面里最小的一批是 20–31px（项目卡按钮 20、
+   目录里的章节行 31、右上角开关 30、抽屉的关闭 × 24），放在 33 章的列表里，
+   点错一格就是跳到别的章，还得自己找回来。
+
+   判定同时看「窄屏」和「粗指针」：headless 探针按宽度断（它报的是细指针），
+   真机平板 1024 宽但没鼠标，靠 pointer: coarse 兜住。只按宽度断的话，
+   iPad 横屏正好漏在 960 之外。 */
+@media (max-width: 960px), (pointer: coarse) {
+  .icon-btn { width: 40px; height: 40px; }
+  .toc-close { width: 40px; height: 40px; }
+  .top-link { height: 40px; }
+  /* 章节行不靠加 padding 撑高：两行的标题本来就更矮不了，按最小高度兜底，
+     单行 31px → 40px，两行不动。图标跟着居中，否则圆点会贴在顶上。 */
+  .chap { min-height: 40px; align-items: center; padding: 7px 9px; }
+  .chap .dot { margin-top: 0; }
+  .stage-head { min-height: 40px; }
+  .quick-btn { min-height: 40px; padding: 8px 12px; }
+  .btn { height: 40px; }
+  .q-submit { height: 40px; padding: 0 16px; }
+  /* 选项行原先 34px：多行选项本来就够高，撑的是单行那种 */
+  .q-opt { min-height: 40px; padding: 9px 10px; }
+  /* 小卡片里的按钮最矮的一批只有 20–26px（今天卡 22、项目卡 20、掉队重排 19）：
+     一个动作一个盒子，撑高不影响版式，只是别再让人用指尖去戳 */
+  .next-card button, .plan-card button, .diag-card button,
+  .plan-strategies button, .plan-stale button, .plan-done button,
+  .proj-act, .proj-new button { min-height: 40px; padding: 0 12px; }
+  .plan-clear { min-height: 40px; }
+  /* 排期页那一行：标题本身就是「点开这一章」的按钮（原来只有一行字高 19px），
+     右边「标记学完」是 22px */
+  .plan-title { min-height: 40px; }
+  .plan-act { min-height: 40px; padding: 0 10px; }
+  /* 星期这类小方块是拨开关，不是一行字，宽高都得自己撑 —— 「一」只有 34px 宽 */
+  .plan-wd {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 40px; min-height: 40px; padding: 0 10px;
+  }
+  .plan-row input[type="date"],
+  .plan-row input[type="number"],
+  .q-blank, .q-text { min-height: 40px; }
+  .proj-new input { min-height: 40px; }
+  .tutor-form textarea { min-height: 40px; }
+  .tutor-form button { min-height: 40px; }
+}
+
+/* 再窄就是单手拿着、拇指够屏幕的年代，主操作抬到 44 */
+@media (max-width: 560px) {
+  /* 底部这条原先三颗按钮平分 + 一个 spacer 也平分，四份里每颗只剩 82px，
+     「标记这一章学完」七个字挤成两行。spacer 在窄屏本来就是空的（hint 已隐藏）。 */
+  .reader-actions .spacer { display: none; }
+  .reader-actions .btn { height: 44px; padding: 0 8px; white-space: nowrap; }
+  /* 字数差一倍：上一章 / 下一章 三字，中间那颗七字，按字数配权重 */
+  .reader-actions .btn.primary { flex: 1.9; }
+  .tutor-form button { min-height: 44px; }
 }
