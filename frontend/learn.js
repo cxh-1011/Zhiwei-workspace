@@ -275,15 +275,22 @@ function nextCardHtml() {
   // 也不能说「其它都跳了」：这一章自己也带着跳过标签，留着它是「建议走一遍」，
   // 不是「它不够格跳」。
   if (state.course.next_fallback) {
+    // 这时段名和等级都是解释「为什么别的能跳」，不再催动作（done:true 去掉「先读正文」）。
+    const why = levelMeta({ ...next, done: true });
     return `<div class="next-card fallback">
       <small>全判了可跳过 · 至少走一遍</small>
       <b>第 ${next.no} 章 ${escapeHtml(next.title)}</b>
+      ${why ? `<span class="next-meta">${escapeHtml(why)}</span>` : ''}
       <button id="nextGo">去这一章</button>
     </div>`;
   }
+  // 「今天先学哪一章」要说得出这段到几级、该怎么学：等级和排期表上每行同一个口径
+  // （`course.decorate` 贴的），不然同一天在两张卡上看到两种说法。
+  const meta = levelMeta({ ...next, done: false });
   return `<div class="next-card">
     <small>按依赖顺序 · 下一步</small>
     <b>第 ${next.no} 章 ${escapeHtml(next.title)}</b>
+    ${meta ? `<span class="next-meta">${escapeHtml(meta)}</span>` : ''}
     <button id="nextGo">去这一章</button>
   </div>`;
 }
@@ -904,7 +911,9 @@ const LEVEL_TEXT = { 0: '未测', 1: '听过', 2: '能写', 3: '能讲' };
 
 // 排期上每行只说「这一段该怎么学」，一个动作就够。
 // 画像页那段解释不能搬过来：一天两行、十几张日卡，每行挂三句说明就没人读了。
-const LEVEL_ACTION = { 1: '先读正文', 2: '先做题', 3: '只做自测' };
+// 0 级也给动作：「没测过」和「测了全错」在这套数据里都是 0，但两者都该从正文读起，
+// 不给动作的话行里只剩一个段名，看着像字段没填完。
+const LEVEL_ACTION = { 0: '先读正文', 1: '先读正文', 2: '先做题', 3: '只做自测' };
 
 /* 一行元信息：段名 · 等级 · 怎么学。
    `stage_level` 是**现值**（章节自测改写过），`stage_diag_level` 是摸底那次判的。
@@ -914,21 +923,22 @@ function levelMeta(item) {
   const diag = Number(item.stage_diag_level) || 0;
   const parts = [];
   if (item.stage_title) parts.push(item.stage_title);
+  // 0 不写「未测」：全错的人和没测过的人在这套数据里分不开，写出来反而像在给他下结论
   if (level) parts.push(LEVEL_TEXT[level] || '');
   if (level && diag && diag !== level) parts.push(`诊断 ${LEVEL_TEXT[diag] || ''}`);
   // 学完的章不再劝「先读正文」：那件事已经做完了
-  if (level && !item.done) parts.push(LEVEL_ACTION[level] || '');
+  if (!item.done) parts.push(LEVEL_ACTION[level] || LEVEL_ACTION[0]);
   return parts.filter(Boolean).join(' · ');
 }
 
 /* 今天这张卡上的一句话：今天这两章分别在几级。
-   同段合成一句（一天两章通常同段，重复段名是噪音），跨段就各报一个等级。 */
+   同段合成一句（一天两章通常同段，重复段名是噪音），跨段就各报一个等级。
+   0 级不跳过：那段和排期行读的是同一份数据，两处只说一处会在同一天里自相矛盾。 */
 function todayLevelLine(group) {
   const items = ((group || {}).items || []).filter((item) => !item.done);
   const seen = [];
   items.forEach((item) => {
     const level = Number(item.stage_level) || 0;
-    if (!level) return;
     const key = `${item.stage}:${level}`;
     if (seen.some((row) => row.key === key)) return;
     seen.push({ key, title: item.stage_title || item.stage || '', level });
@@ -936,10 +946,12 @@ function todayLevelLine(group) {
   if (!seen.length) return '';
   if (seen.length === 1) {
     const row = seen[0];
-    return `${row.title} · ${LEVEL_TEXT[row.level]} · ${LEVEL_ACTION[row.level] || ''}`;
+    const lv = row.level ? `${LEVEL_TEXT[row.level]} · ` : '';
+    return `${row.title} · ${lv}${LEVEL_ACTION[row.level] || LEVEL_ACTION[0]}`;
   }
+  // 跨段时每段只报段名与等级（动作在各自的行里），0 级就只报段名
   return seen.slice(0, 2)
-    .map((row) => `${row.title} ${LEVEL_TEXT[row.level]}`)
+    .map((row) => (row.level ? `${row.title} ${LEVEL_TEXT[row.level]}` : row.title))
     .join(' · ');
 }
 

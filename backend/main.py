@@ -63,7 +63,6 @@ from database import (
     delete_learning_plan, get_learning_plan, add_learning_tasks, list_learning_tasks,
     set_learning_task_status, delete_learning_task, replace_unfinished_learning_tasks,
     list_course_progress, set_course_progress, add_course_question, list_course_questions,
-    list_profile_skills,
     get_plan_settings, save_plan_settings, list_plan_slots, replace_plan_slots, delete_plan,
     set_parked_chapters,
     set_project_check, delete_project, get_project as get_project_row,
@@ -1266,6 +1265,13 @@ def get_course_chapter(chapter_id: str, course_id: str = course_lib.DEFAULT_COUR
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     # 他可能直接点开了第 20 章，这里把「还差哪些前置」一起给他，前端画黄条
     payload["blocked_by"] = course_lib.blocked_by(chapters, payload["chapter"])
+    # load_chapter 给的是原文章节，没经过 decorate；等级那对数在 decorate 过的
+    # 同名章节上，拷过来，正文顶上那句「这段你几级」才说得出口。
+    for row in chapters:
+        if row.get("id") == payload["chapter"].get("id"):
+            payload["chapter"]["stage_level"] = row.get("stage_level", 0)
+            payload["chapter"]["stage_diag_level"] = row.get("stage_diag_level", 0)
+            break
     return payload
 
 
@@ -1445,27 +1451,13 @@ class PlanRescheduleRequest(BaseModel):
 
 
 def _stage_levels(course_id):
-    """每个阶段两个等级：现在几级、摸底当初判几级。
+    """每段两个等级（现值 / 诊断值）。口径在 `profile.stage_levels`。
 
-    只给展示用，**不参与排期算术**。要排哪些章走 `course.skip_stages`，
-    它只认诊断快照——实测会把等级改写，若这里参与判定，
-    答错三题就能把整段拉回计划。这里读的是现值（`profile_skills.level`）。
-
-    两个都报，是因为「诊断 2 级、实测被打回 1 级」只给一个数字看不出真相，
-    用户会以为画像根本没更新。
+    不在这里自己算：`course.decorate` 也要往章节和「下一步」上贴同一对数，
+    「今天该学什么」和排期表各算一套，迟早会出现同一段两个等级。
+    等级只贴展示，不参与分钟与天数——要排哪些章走 `course.skip_stages`。
     """
-    try:
-        rows = list_profile_skills(course_id) or {}
-    except Exception:
-        rows = {}  # 旧库没这张表：当全未测，排期页不能因此打不开
-    current = {str(stage): int((row or {}).get("level") or 0) for stage, row in rows.items()}
-    try:
-        diag = profile_lib.diagnostic_levels(course_id) or {}
-    except Exception:
-        diag = {}
-    return current, {
-        str(stage): int((row or {}).get("level") or 0) for stage, row in diag.items()
-    }
+    return profile_lib.stage_levels(course_id)
 
 
 def _plan_payload(course, settings_row, slots, course_id=course_lib.DEFAULT_COURSE):

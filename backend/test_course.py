@@ -223,6 +223,78 @@ def test_progress_api():
             pass
 
 
+def test_next_levels():
+    """「今天该学什么」要能说出这一段几级、该怎么学。
+
+    三件事钉住：每章都带 `stage_level` / `stage_diag_level`（0 = 没测过，不是
+    「0 级」）；诊断值与现值分开报（诊断 2 级被章节自测打回 1 级）；`next` 上也
+    带着同一对数——学习台底部那张卡不必再发一次请求去猜。
+    """
+    print("\n[下一步带等级]")
+    import json
+    db_path, old_path = use_temp_db()
+    try:
+        from fastapi.testclient import TestClient
+        import main
+
+        api = TestClient(main.app)
+        api.cookies.set(main.SESSION_COOKIE, main.create_session_token())
+
+        body = api.get("/course").json()
+        check("每章都带 stage_level",
+              all("stage_level" in c and "stage_diag_level" in c
+                  for c in body["chapters"]))
+        check("没测过时等级为 0",
+              all(c["stage_level"] == 0 and c["stage_diag_level"] == 0
+                  for c in body["chapters"]))
+        check("推荐对象上也有等级", "stage_level" in (body["next"] or {}),
+              sorted((body["next"] or {}).keys()))
+
+        # 诊断 s1=2 级；随后 s1 被章节自测打回 1 级——现值与诊断必须分开报，
+        # 只写「1 级」用户会以为画像没更新，其实是被自己答错的题压回去的。
+        database.save_diagnostic("agent-dev", 4, 3, json.dumps({
+            "answers": {},
+            "stages": {"s1": {"level": 2, "correct": 2, "total": 2},
+                       "s2": {"level": 1, "correct": 1, "total": 2}},
+        }, ensure_ascii=False))
+        database.upsert_profile_skill("agent-dev", "s1", 2, "摸底 2/2 题答对", "diagnostic")
+        database.upsert_profile_skill("agent-dev", "s2", 2, "摸底 2/2 题答对", "diagnostic")
+        database.upsert_profile_skill("agent-dev", "s1", 1, "章节自测 1/3 题过", "quiz")
+
+        body = api.get("/course").json()
+        by_id = {c["id"]: c for c in body["chapters"]}
+        check("s1 现值 1 级、诊断 2 级——一个数字看不出被实测打回",
+              (by_id["s1c1"]["stage_level"], by_id["s1c1"]["stage_diag_level"]) == (1, 2),
+              (by_id["s1c1"]["stage_level"], by_id["s1c1"]["stage_diag_level"]))
+        # 诊断卷当初只判 s2 一级，后来章节自测把它升到 2 级——反方向也要分得开。
+        check("s2 实测升到 2 级、诊断当初只判 1 级",
+              (by_id["s2c1"]["stage_level"], by_id["s2c1"]["stage_diag_level"]) == (2, 1),
+              (by_id["s2c1"]["stage_level"], by_id["s2c1"]["stage_diag_level"]))
+        check("没测过的段仍是 0",
+              (by_id["s5c1"]["stage_level"], by_id["s5c1"]["stage_diag_level"]) == (0, 0),
+              (by_id["s5c1"]["stage_level"], by_id["s5c1"]["stage_diag_level"]))
+
+        # s1 整段被跳过，推荐落到 s2 第一张没跳过的章上，等级跟着它所在的段走。
+        nxt = body["next"] or {}
+        check("推荐落在还没跳过的段", nxt.get("id") == "s2c1", nxt.get("id"))
+        check("推荐的等级与那一段一致",
+              (nxt.get("stage_level"), nxt.get("stage_diag_level")) == (2, 1),
+              (nxt.get("stage_level"), nxt.get("stage_diag_level")))
+
+        # 章节接口也走 decorate，正文顶上那句提示读的是同一份数据。
+        chapter = api.get("/course/chapter/s2c1").json()
+        check("单章接口也带等级",
+              (chapter["chapter"]["stage_level"],
+               chapter["chapter"]["stage_diag_level"]) == (2, 1),
+              chapter["chapter"].get("stage_level"))
+    finally:
+        database.DB_PATH = old_path
+        try:
+            os.unlink(db_path)
+        except OSError:
+            pass
+
+
 def test_tutor_prompt():
     print("\n[导师提示词]")
     import agent
@@ -250,6 +322,7 @@ def main_():
     test_load_chapter()
     test_safety()
     test_progress_api()
+    test_next_levels()
     test_tutor_prompt()
     print("\n%s 通过 %d，失败 %d" % ("FAIL" if FAIL else "ALL PASS", PASS, FAIL))
     return 1 if FAIL else 0

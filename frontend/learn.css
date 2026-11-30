@@ -246,6 +246,9 @@ button { cursor: pointer; }
 }
 .next-card small { display: block; color: #7a82c0; font-size: 9px; letter-spacing: .08em; }
 .next-card b { display: block; margin-top: 3px; color: #3d4590; font-size: 11px; line-height: 1.45; }
+/* 段名 · 等级 · 怎么学。字号跟排期行的 .plan-meta 一样（10px）——两处讲的是同一件事，
+   一处 9px 一处 10px 会让人觉得是两个不同的东西。 */
+.next-card .next-meta { display: block; margin-top: 2px; color: #6b73b3; font-size: 10px; line-height: 1.5; }
 .next-card button {
   margin-top: 7px;
   padding: 5px 9px;
@@ -262,6 +265,7 @@ button { cursor: pointer; }
 .next-card.fallback { border-style: dashed; border-color: #d8dcc0; background: #fbfbf2; }
 .next-card.fallback small { color: #837f52; }
 .next-card.fallback b { color: #5b5730; }
+.next-card.fallback .next-meta { color: #837f52; }
 
 /* 中：正文 */
 .reader { flex: 1; min-width: 0; overflow-y: auto; background: #fff; }

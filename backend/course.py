@@ -282,11 +282,33 @@ def decorate(course: dict, course_id: str = DEFAULT_COURSE) -> dict:
             for stage, info in (skipped_stages or {}).items()
         ],
     } if skipped_stages else None
+    # 等级贴在推荐之前：next 是 chapters 里同一个 dict，贴一次两边都有。
+    _attach_stage_levels(chapters, course_id)
     course["next"] = recommend_next(chapters)
     # 兜底那条推荐要单独标出来：目录里 33 章都打着「跳过」，推荐却说「下一步是第 33 章」，
     # 不解释来由就是自相矛盾。前端据此换文案，导师据此换说法。
     course["next_fallback"] = next_is_fallback(chapters, course["next"])
     return course
+
+
+def _attach_stage_levels(chapters: list, course_id: str) -> None:
+    """给每章贴 `stage_level` / `stage_diag_level`（0 = 没测过，不是「0 级」）。
+
+    学习台底部那句「今天这一章在几级、该怎么学」和排期表上每行的标注读的是
+    同一对数，所以口径统一在 `profile.stage_levels`，不在这里各算一套。
+
+    局部导入 profile：它顶层 import 了本模块（`style_hint` 要课程树），
+    顶层再引回去会成环。库是旧的、没有画像表时也不能让目录打不开，整段兜住。
+    """
+    try:
+        import profile as profile_lib
+        levels, diag_levels = profile_lib.stage_levels(course_id)
+    except Exception:
+        levels, diag_levels = {}, {}
+    for chapter in chapters:
+        stage = str(chapter.get("stage") or "")
+        chapter["stage_level"] = levels.get(stage, 0)
+        chapter["stage_diag_level"] = diag_levels.get(stage, 0)
 
 
 def recommend_next(chapters: list) -> dict | None:

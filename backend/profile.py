@@ -295,6 +295,33 @@ def diagnostic_levels(course_id):
     }
 
 
+def stage_levels(course_id):
+    """每段两个等级：现在几级、摸底当初判几级。返回 `(current, diag)`。
+
+    现值读 `profile_skills.level`（章节自测会改写它），诊断值读最近一次卷子。
+    两个都报，是因为「诊断 2 级、实测被打回 1 级」只给一个数字看不出真相——
+    用户会以为画像根本没更新。0 表示没测过，不是「0 级」。
+
+    **只给展示用，不参与排期算术**：要排哪些章走 `course.skip_stages`，它只认
+    诊断快照。若这里参与判定，答错三题就能把整段拉回计划——跳过权会变成
+    跟着最近一次自测抖动的开关。
+    """
+    try:
+        rows = database.list_profile_skills(course_id) or {}
+    except Exception:
+        rows = {}  # 旧库没有这张表：当全未测，页面不能因此打不开
+    current = {
+        str(stage): int((row or {}).get("level") or 0) for stage, row in rows.items()
+    }
+    try:
+        diag = diagnostic_levels(course_id) or {}
+    except Exception:
+        diag = {}
+    return current, {
+        str(stage): int((row or {}).get("level") or 0) for stage, row in diag.items()
+    }
+
+
 # ---------- 画像页：10 个阶段各自什么水平 ----------
 
 def _days_since(text):
