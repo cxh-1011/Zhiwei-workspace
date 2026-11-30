@@ -1107,6 +1107,30 @@ function planDayHtml(group) {
   </div>`;
 }
 
+/* 排期为什么旧了。两种原因，说法不能混：
+
+   - profile：摸底结论变了（签名对不上），要讲「还是按上次画像排的」；
+   - gap：进度漂移（该学的和排进来的对不上），学完几章之后最常见——
+     依赖链解锁、整段跳过权这时才生效，计划里还排着不必学的章。
+
+   都写「画像变了」，一个刚学完五章的人会以为诊断又重测了。 */
+function staleReason(plan, basis) {
+  const gap = plan.stale_gap || {};
+  const dropped = gap.dropped || 0;
+  const added = gap.added || 0;
+  if (plan.stale_kind === 'gap') {
+    if (dropped && added) {
+      return `这份排期和进度对不上：${dropped} 章已经不必学了，另有 ${added} 章要学却没排进来。`;
+    }
+    if (dropped) return `学完几章之后，其中 ${dropped} 章已经不必学了——排期表还没跟上。`;
+    return `有 ${added} 章又回到学习范围（自测没过），这份排期里没有它们。`;
+  }
+  if (plan.stale_kind === 'profile') {
+    return `摸底结果变了，这份排期还是按上次画像排的（现在有 ${basis.skipped || 0} 章可以跳过）。`;
+  }
+  return '这份排期已经和当前画像对不上了。';
+}
+
 /* 没有可排的章时，这张表该说什么。
 
    三种原因、三种说法，不能合成一句「没有要排的章节了」：
@@ -1186,16 +1210,26 @@ function renderPlan() {
       ${'一二三四五六日'[day - 1]}
     </label>`).join('');
 
+  // 目录里「跳过」的章比真能绕过前置的多：不解释这一层，正文说 6 章、
+  // 左边目录 21 章都挂着「跳过」，用户会以为哪边算错了。
+  const pending = Number(basis.pending_skipped || 0);
   const saved = basis.saved_minutes
-    ? `其中 ${basis.skipped} 章按摸底结果跳过，省下 ${hours(basis.saved_minutes)}。`
-    : '';
+    ? `其中 ${basis.skipped} 章按摸底结果跳过，省下 ${hours(basis.saved_minutes)}`
+      + (pending > 0 ? `；另外 ${pending} 章要等前置章节学完才放行。` : '。')
+    : (pending > 0 ? `另有 ${pending} 章要等前置章节学完才放行。` : '');
   // stale 时不能按「当前画像」写说明：那句「共 33 章、省下 6.7 小时」自相矛盾
   // ——33 章是上次排的，6.7 小时是现在才有的。分开说，别让用户自己猜哪句算数。
   const empty = planEmptyState(plan, stats.left || 0);
+  // 为什么旧，导语和提示条得说同一件事：画像换了要说画像，进度漂移要说进度。
+  // 都写「按上次画像排的」，刚学完五章的人会以为诊断又重测了一次。
+  const staleWhy = plan.stale_kind === 'gap' ? '这份排期是早先排的'
+    : '这份排期是按上次画像排的';
+  const staleTail = plan.stale_kind === 'gap' ? '进度变化写在下面那条提示里，重排后才生效。'
+    : '画像变化写在下面那条提示里，重排后才生效。';
   const intro = empty ? '' : (plan.stale
-    ? `这份排期是按上次画像排的：共 ${stats.slots} 章、${hours(stats.minutes_total)}，`
+    ? `${staleWhy}：共 ${stats.slots} 章、${hours(stats.minutes_total)}，`
       + `排进 ${stats.days} 个学习日${stats.end ? `，预计 ${shortDay(stats.end)} 收尾` : ''}。`
-      + '画像变化写在下面那条提示里，重排后才生效。'
+      + staleTail
     : (plan.planned
       ? `共 ${stats.slots} 章、${hours(stats.minutes_total)}，按每天 ${settings.minutes} 分钟排进 ${stats.days} 个学习日${stats.end ? `，预计 ${shortDay(stats.end)} 收尾` : ''}。${saved}`
       : `还没排。${basis.learnable || 0} 章待学、${hours(basis.minutes || 0)}。${saved}定好每天能投入多少，剩下的日期由程序算——不让模型猜你哪天有空。`));
@@ -1211,9 +1245,11 @@ function renderPlan() {
   </div>` : '';
   // 画像变了但排期没重排：不提示的话，页面一边说「共 33 章」，一边说
   // 「10 章可以跳过」，用户不知道该信哪个。
+  // 两种局面分开说：画像换了（profile）和进度漂移（gap）原因完全不同，
+  // 都写「画像变了」会让一个刚学完五章的人以为诊断又变了。
   const staleHtml = plan.stale ? `<div class="gate plan-stale">
-    摸底结果变了，这份排期还是按上次画像排的（现在有 ${basis.skipped} 章可以跳过）。
-    <button id="planStale">按新画像重排</button>
+    ${staleReason(plan, basis)}
+    <button id="planStale">${plan.stale_kind === 'gap' ? '按当前进度重排' : '按新画像重排'}</button>
   </div>` : '';
 
   const dayHtml = (plan.days || []).map(planDayHtml).join('')

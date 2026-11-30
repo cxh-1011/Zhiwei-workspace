@@ -219,6 +219,10 @@ def init_db():
     # 页面上会出现「这张表说 33 章、画像说只学 23 章」的矛盾。存一个签名，
     # 只用来提示「该重排了」，不自动改任何东西。
     _ensure_column(cursor, "plan_settings", "basis_sig", "TEXT DEFAULT ''")
+    # 掉队重排选了「放弃」的那几章：用户明确说这几天没空、本轮先欠着。
+    # 不记下来，它们会立刻被当成「该学但没排进来」，页面又劝人重排，
+    # 而重排会把它们塞回计划——等于把用户刚做的决定推翻。
+    _ensure_column(cursor, "plan_settings", "parked", "TEXT DEFAULT ''")
 
     # 排期槽位：某天学某章。**只存还没学完的章**，学完由 course_progress 表达。
     # 再存一份「这个槽完成了」就是两套真相，撤销时必然对不上。
@@ -1160,8 +1164,8 @@ def get_plan_settings(course_id):
     参数」在界面上是两件事：前者要显示「开始排期」，后者要显示「重新排」）。"""
     conn = sqlite3.connect(DB_PATH)
     row = conn.execute(
-        "SELECT start_date,weekdays,minutes,include_skipped,catch_up,updated_at,basis_sig "
-        "FROM plan_settings WHERE course_id=?",
+        "SELECT start_date,weekdays,minutes,include_skipped,catch_up,updated_at,basis_sig,"
+        "parked FROM plan_settings WHERE course_id=?",
         (course_id,),
     ).fetchone()
     conn.close()
@@ -1175,6 +1179,7 @@ def get_plan_settings(course_id):
         "catch_up": row[4] or "shift",
         "updated_at": row[5],
         "basis_sig": row[6] or "",
+        "parked": [x for x in (row[7] or "").split(",") if x],
     }
 
 
@@ -1192,6 +1197,19 @@ def save_plan_settings(course_id, start_date, weekdays, minutes,
         (course_id, start_date, weekdays, int(minutes),
          1 if include_skipped else 0, catch_up, basis_sig or ""),
     )
+    conn.commit()
+    conn.close()
+
+
+def set_parked_chapters(course_id, chapter_ids):
+    """记下「本轮主动欠着」的章（掉队重排选了放弃的那几章）。
+
+    只写这一列，不碰设置本身：重排不该把用户填的开始日和每天分钟数改掉。
+    """
+    ids = [str(x) for x in (chapter_ids or []) if x]
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("UPDATE plan_settings SET parked=? WHERE course_id=?",
+                 (",".join(ids), course_id))
     conn.commit()
     conn.close()
 

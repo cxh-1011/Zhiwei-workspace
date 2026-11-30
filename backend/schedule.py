@@ -222,7 +222,43 @@ def _basis(info, stages, include_skipped):
 def basis(course, include_skipped=False):
     """排期页上「画像帮你省了多少」的依据。不排期也应该看得到——
     用户得先知道「33 章里有 10 章不用学」，才明白为什么是 14 天而不是 22 小时。"""
-    return _basis(classify(course, include_skipped), course.get("stages"), include_skipped)
+    info = classify(course, include_skipped)
+    data = _basis(info, course.get("stages"), include_skipped)
+    # 「诊断判会」其实有两层：段级标记（目录里这些章都写着「跳过」），
+    # 与真能绕过前置的（`skipped`）。只报后一个数，用户会看到正文说 6 章、
+    # 目录说 21 章，以为哪边算错了。两个都报，差值就是「还在等前置」的。
+    marked = len((course.get("skip") or {}).get("chapters") or [])
+    data["marked_skipped"] = marked
+    # 复习模式把这些章都排进来了，再说「等前置放行」就是假话。
+    data["pending_skipped"] = 0 if include_skipped else max(0, marked - len(info["skipped"]))
+    return data
+
+
+def plan_gap(course, items, include_skipped=False, parked=None):
+    """计划里的未学章，与「现在真正要学」的章差在哪。
+
+    `signature` 只记「诊断判了哪几段」，段 id 集合不变就看不见下面两种变化：
+
+    - 学完几章后依赖链解锁，整段跳过权这时才生效 —— 计划里还排着已经不必学的章；
+    - 被跳过的章自测没过，那一章又回到学习范围 —— 计划里却没有它。
+
+    两种都不改段 id 集合，只看签名会一声不响，计划表就与真实进度脱节。
+    学完的章不算差异：它在计划里标 done、也不在 learnable 里，两边都排除。
+
+    `parked` 是掉队重排时用户主动放弃的章（「这几天没空，先欠着」），
+    它们本来就不该在计划里，所以不算 `added`，否则刚放弃就劝人重排，
+    而重排会原样塞回来。
+
+    返回 `{"dropped": n, "added": n}`，两个都是 0 表示计划还跟得上。
+    """
+    info = classify(course, include_skipped)
+    learnable = {c["id"] for c in info["learnable"]}
+    learnable -= set(parked or ())
+    planned = {item.get("chapter_id") for item in items or [] if not item.get("done")}
+    return {
+        "dropped": len(planned - learnable),  # 排着，但已经不必学了
+        "added": len(learnable - planned),    # 要学，但计划里没排
+    }
 
 
 def signature(course, include_skipped=False):

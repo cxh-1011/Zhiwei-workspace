@@ -65,6 +65,7 @@ from database import (
     list_course_progress, set_course_progress, add_course_question, list_course_questions,
     list_profile_skills,
     get_plan_settings, save_plan_settings, list_plan_slots, replace_plan_slots, delete_plan,
+    set_parked_chapters,
     set_project_check, delete_project, get_project as get_project_row,
 )
 
@@ -1524,8 +1525,21 @@ def _plan_payload(course, settings_row, slots, course_id=course_lib.DEFAULT_COUR
 
     stats = schedule_lib.summarize(items, progress, today)
     current_sig = schedule_lib.signature(course, settings["include_skipped"])
+    # 签名只记「诊断判了哪几段」，看不见两种进度变化：学完几章后依赖链解锁、
+    # 整段跳过权才生效（计划里还排着已不必学的章）；被跳过的章答错一题、
+    # 又回到学习范围（计划里没有它）。这两种都不改段 id 集合，光看签名会一声不响，
+    # 所以要再比一次「计划里的未学章」与「真实可学章」对不对得上。
+    # 没排过的时候没有「计划」可比，差额一律报 0——否则会报出「27 章要学但没排进来」，
+    # 而它本来就是还没排。
+    planned = bool(settings_row) and bool(items)
+    gap = (schedule_lib.plan_gap(course, items, settings["include_skipped"],
+                                 parked=(settings_row or {}).get("parked"))
+           if planned else {"dropped": 0, "added": 0})
+    moved = gap["dropped"] + gap["added"]
+    sig_changed = ((settings_row or {}).get("basis_sig") or "") != current_sig
+    stale = planned and (sig_changed or moved > 0)
     return {
-        "planned": bool(settings_row) and bool(items),
+        "planned": planned,
         "today": today.isoformat(),
         "settings": settings,
         "slots": items,
@@ -1533,8 +1547,12 @@ def _plan_payload(course, settings_row, slots, course_id=course_lib.DEFAULT_COUR
         "stats": stats,
         # 画像变了但没重排：页面上会出现「这张表排 33 章、画像说只学 23 章」的
         # 自相矛盾。只提示，不自动重排——自动改日子等于替用户决定哪天学什么。
-        "stale": bool(settings_row) and bool(items)
-        and (settings_row.get("basis_sig") or "") != current_sig,
+        "stale": stale,
+        # 两种 stale 说法不同：画像换了（profile）要说「按上次画像排的」，
+        # 进度漂移（gap）则是「这几章已经不必学 / 那几章还没排进来」。
+        # 用一句话糊住两件事，用户会以为诊断又变了。
+        "stale_kind": ("profile" if sig_changed else "gap") if stale else "",
+        "stale_gap": gap,
         # basis 不依赖槽位：还没排期时也要能说清「画像帮你省掉几章」，
         # 否则用户不知道为什么这门课忽然只剩 23 章。
         "basis": schedule_lib.basis(course, settings["include_skipped"]),
@@ -1601,6 +1619,8 @@ def build_plan(data: PlanBuildRequest, course_id: str = course_lib.DEFAULT_COURS
         normalized["minutes"], normalized["include_skipped"], normalized["catch_up"],
         schedule_lib.signature(course, normalized["include_skipped"]),
     )
+    # 重排就是「全都要」：上一轮主动欠着的章，这次一并排回来
+    set_parked_chapters(course_id, [])
     saved = replace_plan_slots(course_id, result["slots"])
     payload = _plan_payload(course, get_plan_settings(course_id), saved, course_id)
     payload["order_source"] = source
@@ -1627,7 +1647,18 @@ def reschedule_plan(data: PlanRescheduleRequest, course_id: str = course_lib.DEF
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     saved = replace_plan_slots(course_id, result["slots"])
-    payload = _plan_payload(course, existing, saved, course_id)
+    # 这次重排是照着「现在这张画像 + 现在这份进度」排的，签名必须一起更新，
+    # 否则刚排完页面还挂着「这份排期是按上次画像排的」，用户会反复点那个按钮。
+    normalized = result["settings"]
+    save_plan_settings(
+        course_id, normalized["start_date"],
+        ",".join(str(d) for d in normalized["weekdays"]),
+        normalized["minutes"], normalized["include_skipped"], normalized["catch_up"],
+        schedule_lib.signature(course, normalized["include_skipped"]),
+    )
+    # 放弃策略欠下的章记下来：它们不在计划里是用户的选择，不是漏排
+    set_parked_chapters(course_id, result["dropped"])
+    payload = _plan_payload(course, get_plan_settings(course_id), saved, course_id)
     payload["strategy"] = data.strategy
     payload["capacity"] = result["capacity"]
     payload["dropped"] = result["dropped"]

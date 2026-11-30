@@ -132,6 +132,20 @@ def test_basis():
     check("复习模式下不算省", schedule.basis(decorated(), True)["saved_minutes"] == 0,
           schedule.basis(decorated(), True)["saved_minutes"])
 
+    # 真实画像：s1 s2 s4 s6 s7 s8 判 2 级、s3 s5 只到 1 级。目录里 21 章挂「跳过」，
+    # 但只有 s1 s2 这 6 章真的绕过了前置——差的那 15 章得等 s3、s5 学完才放行。
+    # 两个数都要报，否则正文说 6 章、目录说 21 章，用户以为哪边算错了。
+    reset()
+    for stage in ("s1", "s2", "s4", "s6", "s7", "s8"):
+        database.upsert_profile_skill(COURSE, stage, 2, "诊断卷 2/2 题答对", "diagnostic")
+    basis = schedule.basis(decorated())
+    check("标记跳过 21 章", basis["marked_skipped"] == 21, basis["marked_skipped"])
+    check("真绕过 6 章", basis["skipped"] == 6, basis["skipped"])
+    check("15 章还在等前置", basis["pending_skipped"] == 15, basis["pending_skipped"])
+    check("复习模式不说「等前置」",
+          schedule.basis(decorated(), True)["pending_skipped"] == 0,
+          schedule.basis(decorated(), True)["pending_skipped"])
+
 
 # ---------- 铺日期 ----------
 
@@ -279,6 +293,9 @@ def test_api():
     body = api.get("/plan").json()
     check("没排过时 planned 为假", body["planned"] is False, body["planned"])
     check("没排过也报待学章数", body["basis"]["learnable"] == 33, body["basis"])
+    check("没排过时差额是 0，不是「33 章没排进来」",
+          body["stale_gap"] == {"dropped": 0, "added": 0} and body["stale_kind"] == "",
+          (body["stale_gap"], body["stale_kind"]))
     check("没排过时默认每天 90 分钟", body["settings"]["minutes"] == 90, body["settings"])
 
     built = api.post("/plan/build", json={"weekdays": "1,2,3,4,5,6,7", "minutes": 90})
@@ -416,6 +433,140 @@ def test_stage_levels():
           sum(1 for s in plan["slots"] if s["stage"] == "s2"))
 
 
+def test_plan_gap():
+    """计划表与真实进度脱节时要说，而且要说对原因。
+
+    `signature` 只记「诊断判了哪几段」，段 id 集合不变它就一声不响，
+    可下面两件事都会改「要学哪些章」：
+    - 学完几章后依赖链解锁，整段跳过权这时才生效 → 计划里还排着不必学的章；
+    - 被跳过的章自测没过 → 它又回到学习范围，计划里却没有它。
+    """
+    print("\n[计划与进度对不上：报差额，不动日子]")
+    from fastapi.testclient import TestClient
+    import main as app_main
+
+    api = TestClient(app_main.app)
+    api.cookies.set(app_main.SESSION_COOKIE, app_main.create_session_token())
+
+    reset()
+    # s4 判过，但它的前置是 s3c4——一开始还得学，跳过权要等 s3 学完才生效
+    for stage in ("s1", "s2", "s4"):
+        database.upsert_profile_skill(COURSE, stage, 2, "诊断卷 2/2 题答对", "diagnostic")
+
+    built = api.post("/plan/build", json={"weekdays": "1,2,3,4,5,6,7",
+                                          "minutes": 90}).json()
+    planned = len(built["slots"])
+    check("刚排完不提示 stale", built["stale"] is False, built["stale"])
+    check("对得上时差额是 0 / 0",
+          built["stale_gap"] == {"dropped": 0, "added": 0}, built["stale_gap"])
+    check("s4 前置没满足，还在计划里",
+          any(s["stage"] == "s4" for s in built["slots"]),
+          [s["stage"] for s in built["slots"]])
+
+    for cid in ("s3c1", "s3c2", "s3c3", "s3c4"):
+        database.set_course_progress(COURSE, cid, status="done", mastery=100)
+
+    plan = api.get("/plan").json()
+    learnable = {c["id"] for c in schedule.classify(decorated(), False)["learnable"]}
+    check("学完之后可学章数真的少了", len(learnable) < planned,
+          (len(learnable), planned))
+    check("跳过段 id 一个没变，光看签名察觉不到",
+          schedule.signature(decorated(), False) == "s1,s2,s4",
+          schedule.signature(decorated(), False))
+    check("这时候必须提示重排", plan["stale"] is True, plan["stale"])
+    check("原因是进度漂移，不是画像换了", plan["stale_kind"] == "gap",
+          plan["stale_kind"])
+    check("差额点名计划里多余的章", plan["stale_gap"]["dropped"] > 0,
+          plan["stale_gap"])
+    check("槽位一张没动——提示归提示，日子不替人改",
+          len(plan["slots"]) == planned, len(plan["slots"]))
+
+    fixed = api.post("/plan/build", json={"weekdays": "1,2,3,4,5,6,7",
+                                          "minutes": 90}).json()
+    check("重排后不再提示", fixed["stale"] is False, fixed["stale"])
+    check("重排后槽数等于可学章数", len(fixed["slots"]) == len(learnable),
+          (len(fixed["slots"]), len(learnable)))
+
+    # 反方向：被跳过的章自测没过 → 它回到学习范围，而计划里没有它
+    reset()
+    for stage in ("s1", "s2"):
+        database.upsert_profile_skill(COURSE, stage, 2, "诊断卷 2/2 题答对", "diagnostic")
+    built = api.post("/plan/build", json={"weekdays": "1,2,3,4,5,6,7",
+                                          "minutes": 90}).json()
+    check("s1c1 判过，不在计划里",
+          all(s["chapter_id"] != "s1c1" for s in built["slots"]))
+    database.add_quiz_attempt(COURSE, "s1c1", "s1c1-q1", "choice", "B",
+                              score=0, passed=0, grader="exact")
+    plan = api.get("/plan").json()
+    check("答错之后提示重排", plan["stale"] is True, plan["stale"])
+    check("原因同样算进度漂移", plan["stale_kind"] == "gap", plan["stale_kind"])
+    check("差额点名没排进来的章", plan["stale_gap"]["added"] > 0, plan["stale_gap"])
+    check("计划里仍然没有 s1c1（不自动塞）",
+          all(s["chapter_id"] != "s1c1" for s in plan["slots"]))
+
+
+def test_reschedule_signature():
+    """掉队重排之后签名要跟着更新，放弃的章要记下来。
+
+    不更新签名：刚排完页面还挂着「这份排期是按上次画像排的」，按钮点了也没用。
+    不记放弃的章：刚放弃它们，页面立刻说「这几章要学却没排进来」，而重排
+    会把它们原样塞回来 —— 等于把用户刚做的决定推翻。
+    """
+    print("\n[掉队重排：签名刷新，放弃的章记在 parked]")
+    from fastapi.testclient import TestClient
+    import main as app_main
+
+    api = TestClient(app_main.app)
+    api.cookies.set(app_main.SESSION_COOKIE, app_main.create_session_token())
+
+    reset()
+    for stage in ("s1", "s2"):
+        database.upsert_profile_skill(COURSE, stage, 2, "诊断卷 2/2 题答对", "diagnostic")
+    api.post("/plan/build", json={"weekdays": "1,2,3,4,5,6,7", "minutes": 90})
+
+    # 画像变了（s3 也被判过），但没重排 → 该提示
+    database.upsert_profile_skill(COURSE, "s3", 2, "诊断卷 2/2 题答对", "diagnostic")
+    before = api.get("/plan").json()
+    check("画像换了提示 stale", before["stale"] is True, before["stale"])
+    check("原因写 profile，不是 gap", before["stale_kind"] == "profile",
+          before["stale_kind"])
+
+    rescheduled = api.post("/plan/reschedule", json={"strategy": "shift"}).json()
+    learnable = len(schedule.classify(decorated(), False)["learnable"])
+    check("重排后不再提示 stale", rescheduled["stale"] is False, rescheduled["stale"])
+    check("库里签名跟着换了",
+          database.get_plan_settings(COURSE)["basis_sig"] == schedule.signature(decorated()),
+          database.get_plan_settings(COURSE)["basis_sig"])
+    check("槽数按新画像排", len(rescheduled["slots"]) == learnable,
+          (len(rescheduled["slots"]), learnable))
+
+    # 放弃策略：把两槽挪到昨天，让它们算「掉队」
+    conn = sqlite3.connect(database.DB_PATH)
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    ids = [row[0] for row in conn.execute(
+        "SELECT id FROM plan_slots ORDER BY day, seq, id LIMIT 2").fetchall()]
+    for slot_id in ids:
+        conn.execute("UPDATE plan_slots SET day=? WHERE id=?", (yesterday, slot_id))
+    conn.commit()
+    conn.close()
+
+    dropped = api.post("/plan/reschedule", json={"strategy": "drop"}).json()
+    dropped_ids = list(dropped["dropped"])
+    check("放弃策略确实扔下几章", len(dropped_ids) > 0, dropped_ids)
+    check("放弃的章记进 parked",
+          sorted(database.get_plan_settings(COURSE)["parked"]) == sorted(dropped_ids),
+          database.get_plan_settings(COURSE)["parked"])
+    check("刚放弃完不会立刻劝人重排", dropped["stale"] is False, dropped["stale"])
+    check("差额里不算这几章", dropped["stale_gap"]["added"] == 0, dropped["stale_gap"])
+
+    again = api.post("/plan/build", json={"weekdays": "1,2,3,4,5,6,7",
+                                          "minutes": 90}).json()
+    check("重排一次就把放弃的章排回来",
+          len(again["slots"]) == learnable, (len(again["slots"]), learnable))
+    check("parked 清空", database.get_plan_settings(COURSE)["parked"] == [],
+          database.get_plan_settings(COURSE)["parked"])
+
+
 def main():
     test_settings()
     test_classify()
@@ -428,6 +579,8 @@ def main():
     test_summarize()
     test_api()
     test_stage_levels()
+    test_plan_gap()
+    test_reschedule_signature()
     print("\n%d 通过，%d 失败" % (PASS, FAIL))
     if FAIL:
         sys.exit(1)
