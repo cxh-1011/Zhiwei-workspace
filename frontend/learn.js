@@ -293,6 +293,18 @@ function planCardHtml() {
   if (!plan) return '';
   const basis = plan.basis || {};
   const stats = plan.stats || {};
+  // 一张「0 章待学 · 0 分钟」的卡还在请人「排一份」，点进去只会得到空表。
+  // 这里先把结论说出来，点进去看排期页的解释（三种原因在那边分开讲）。
+  if (!plan.planned && (basis.learnable || 0) === 0) {
+    const done = basis.done || 0;
+    return `<div class="plan-card done">
+      <small>学习排期 · 没有要排的章</small>
+      <b>${done
+    ? '主干学完了，去项目库'
+    : `${basis.skipped || 0} 章按摸底跳过，没有要排的`}</b>
+      <button id="planGo">看看排期</button>
+    </div>`;
+  }
   if (!plan.planned) {
     const saved = basis.saved_minutes
       ? `画像已省掉 ${basis.skipped} 章（${hours(basis.saved_minutes)}）`
@@ -308,6 +320,14 @@ function planCardHtml() {
   const count = todayGroup ? todayGroup.items.filter((item) => !item.done).length : 0;
   const left = stats.left || 0;
   const end = stats.end ? shortDay(stats.end) : '';
+  // 排期排完了（每章都打了勾）：这条才是毕业，和上面「没排过、也没章可排」不是一回事。
+  if (!left) {
+    return `<div class="plan-card done">
+      <small>学习排期 · 已完成 ${stats.done} / ${stats.slots} 章</small>
+      <b>主干学完了，去项目库</b>
+      <button id="planGo">看看排期</button>
+    </div>`;
+  }
   return `<div class="plan-card ready">
     <small>学习排期 · ${end ? `预计 ${end} 收尾` : `${left} 章待学`}</small>
     <b>${count ? `今天 ${count} 章 · 还剩 ${left} 章` : `今天没有安排 · 还剩 ${left} 章`}</b>
@@ -1038,6 +1058,69 @@ function planDayHtml(group) {
   </div>`;
 }
 
+/* 没有可排的章时，这张表该说什么。
+
+   三种原因、三种说法，不能合成一句「没有要排的章节了」：
+   - 正文还没写：是内容没到，不是他学完了；
+   - 一章没读、全被判跳过：排期确实空了，但宣布「主干学完了」是假话——
+     和 `nextCardHtml` 里「都跳完了」与「都学完了」的分法同一条道理；
+   - 真学过一部分，剩下的也判过：这时才配说「主干学完了，去项目库」。
+
+   返回 null 表示还有章可排，页面照常画表单和日程。
+
+   `left` 是排期里还没完成的槽数：排过、但一章不剩的情况（学到最后一章了）
+   也要落到这里——只判 `learnable`，走完整个计划的人永远看不到这句话。 */
+function planEmptyState(plan, left) {
+  const basis = plan.basis || {};
+  if ((basis.learnable || 0) > 0) return null;
+  if (plan.planned && (left || 0) > 0) return null;
+
+  const total = basis.total_chapters || 0;
+  const done = basis.done || 0;
+  const skipped = basis.skipped || 0;
+  const unwritten = basis.unwritten || 0;
+  const next = plan.next;
+  // 没有项目库页面之前，唯一真能落地的入口是最后一章底部的项目卡。
+  // 有 next 就给按钮，没有（33 章全学完、兜底都没了）就只留文字。
+  const go = next
+    ? `<button class="btn primary" data-open="${escapeHtml(next.id)}">去第 ${next.no} 章${done ? ' · 建个项目' : ' · 至少走一遍'}</button>`
+    : '';
+
+  if (unwritten > 0) {
+    return {
+      title: '没有可排的章节',
+      html: `<div class="plan-done">
+        <small>${unwritten} 章正文还没写</small>
+        <p>${done || skipped ? `已写的章都学完或判过跳过；还差 ${unwritten} 章正文没写出来，` : `还剩 ${unwritten} 章正文没写出来，`}排期不排空章。</p>
+        ${done ? go : ''}
+      </div>`,
+    };
+  }
+
+  if (!done) {
+    return {
+      title: '排期空了，但还不算学完',
+      html: `<div class="plan-done skip-only">
+        <small>${total} 章全被判跳过 · 一章正文没读</small>
+        <p>摸底把 ${skipped} 章都判成「会用」，所以这里没有要排的。想确认哪段是真的会，
+        回目录挑一章读正文、做章节自测：三题全过会标成学完，答错也会把等级改回来。</p>
+        ${go}
+      </div>`,
+    };
+  }
+
+  return {
+    title: '主干学完了，去项目库',
+    html: `<div class="plan-done">
+      <small>${total} 章 · ${done} 章学完 · ${skipped} 章按摸底跳过</small>
+      <p>排期只排「还没学会、也没被判跳过」的章，现在一章都不剩。接下来不是排表，是做项目：
+      每章底部的项目卡能建目录、写验收脚本，点「跑验收」会真的执行你的代码。</p>
+      <p class="plan-done-hint">项目库还没做成独立页面，先从这里进去建第一个项目。</p>
+      ${go}
+    </div>`,
+  };
+}
+
 function renderPlan() {
   const plan = state.plan;
   if (!plan) {
@@ -1059,15 +1142,14 @@ function renderPlan() {
     : '';
   // stale 时不能按「当前画像」写说明：那句「共 33 章、省下 6.7 小时」自相矛盾
   // ——33 章是上次排的，6.7 小时是现在才有的。分开说，别让用户自己猜哪句算数。
-  const intro = plan.stale
+  const empty = planEmptyState(plan, stats.left || 0);
+  const intro = empty ? '' : (plan.stale
     ? `这份排期是按上次画像排的：共 ${stats.slots} 章、${hours(stats.minutes_total)}，`
       + `排进 ${stats.days} 个学习日${stats.end ? `，预计 ${shortDay(stats.end)} 收尾` : ''}。`
       + '画像变化写在下面那条提示里，重排后才生效。'
     : (plan.planned
       ? `共 ${stats.slots} 章、${hours(stats.minutes_total)}，按每天 ${settings.minutes} 分钟排进 ${stats.days} 个学习日${stats.end ? `，预计 ${shortDay(stats.end)} 收尾` : ''}。${saved}`
-      : ((basis.learnable || 0) === 0
-        ? '没有要排的章节了：能学的都学完，或者被摸底诊断判过了。'
-        : `还没排。${basis.learnable || 0} 章待学、${hours(basis.minutes || 0)}。${saved}定好每天能投入多少，剩下的日期由程序算——不让模型猜你哪天有空。`));
+      : `还没排。${basis.learnable || 0} 章待学、${hours(basis.minutes || 0)}。${saved}定好每天能投入多少，剩下的日期由程序算——不让模型猜你哪天有空。`));
 
   const overdue = (stats.overdue || []).length;
   const overdueHtml = overdue ? `<div class="gate plan-overdue">
@@ -1088,19 +1170,7 @@ function renderPlan() {
   const dayHtml = (plan.days || []).map(planDayHtml).join('')
     || '<p class="empty-hint">没有排进去的章节。</p>';
 
-  el('readerInner').innerHTML = `
-    <div class="reader-top">
-      <span class="stage-tag">学习排期</span>
-      <span>每天 ${settings.minutes} 分钟</span>
-      <span>·</span>
-      <span>${plan.planned ? `${stats.days} 个学习日` : '还没排'}</span>
-    </div>
-    <h1 class="diag-title">接下来每天学什么</h1>
-    <p class="diag-desc">${escapeHtml(intro)}</p>
-    ${overdueHtml}
-    ${staleHtml}
-
-    <div class="plan-settings">
+  const settingsHtml = `<div class="plan-settings">
       <div class="plan-row">
         <label>开始日 <input type="date" id="planStart" value="${escapeHtml(settings.start_date || plan.today || '')}" min="${escapeHtml(plan.today || '')}"></label>
         <label>每天 <input type="number" id="planMinutes" min="10" max="480" step="10" value="${settings.minutes || 90}"> 分钟</label>
@@ -1117,9 +1187,30 @@ function renderPlan() {
         <button class="btn" id="planModel" title="模型只决定先学哪几章，日期和分钟仍由程序算">让 AI 排先后</button>
         <span class="hint" id="planHint"></span>
       </div>
-    </div>
+    </div>`;
 
-    <div class="plan-list">${dayHtml}</div>
+  // 排空之后表单不该继续占着主角：复习这件事是真需求（把跳过的章排回来），
+  // 但它排在「主干学完了」下面、折起来。表单元素照样渲染，绑事件时找得到。
+  const settingsBlock = empty
+    ? `<details class="plan-more"><summary>还想把跳过的章排进来复习？调整设置</summary>${settingsHtml}</details>`
+    : settingsHtml;
+
+  el('readerInner').innerHTML = `
+    <div class="reader-top">
+      <span class="stage-tag">学习排期</span>
+      <span>每天 ${settings.minutes} 分钟</span>
+      <span>·</span>
+      <span>${empty ? '没有要排的章' : (plan.planned ? `${stats.days} 个学习日` : '还没排')}</span>
+    </div>
+    <h1 class="diag-title">${empty ? escapeHtml(empty.title) : '接下来每天学什么'}</h1>
+    ${intro ? `<p class="diag-desc">${escapeHtml(intro)}</p>` : ''}
+    ${overdueHtml}
+    ${staleHtml}
+    ${empty ? empty.html : ''}
+
+    ${settingsBlock}
+
+    ${(!empty || plan.planned) ? `<div class="plan-list">${dayHtml}</div>` : ''}
 
     ${plan.planned ? `<div class="plan-foot">
       <span>已完成 ${stats.done} / ${stats.slots} 章 · 还剩 ${hours(stats.minutes_left)}</span>
