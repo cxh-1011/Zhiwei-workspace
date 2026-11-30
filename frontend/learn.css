@@ -260,6 +260,9 @@ button { cursor: pointer; }
 }
 .next-card.all-done { border-color: #d9ecdf; background: var(--ok-soft); }
 .next-card.all-done small { color: #4a8059; }
+/* 排期接管后的今天卡：还是同一张脸，只把边线压深一点，表示
+   「这几章是排期排的」，不是按目录顺序推的下一章。 */
+.next-card.today { border-color: #ccd4f5; background: #f5f7ff; }
 .next-card.all-done b { color: #35694a; }
 /* 兜底推荐：不是「轮到它」，是「别的都跳了，留它压舱」——用虚线边框区分 */
 .next-card.fallback { border-style: dashed; border-color: #d8dcc0; background: #fbfbf2; }
@@ -541,7 +544,7 @@ button { cursor: pointer; }
   .overall { display: none; }
   .reader-inner { padding: 22px 18px 80px; }
   .reader-actions { margin-right: -18px; margin-left: -18px; padding-right: 18px; padding-left: 18px; }
-  .prose { font-size: 13px; }
+  .prose { font-size: 14px; }
   .prose h1 { font-size: 21px; }
 }
 
@@ -551,6 +554,11 @@ button { cursor: pointer; }
   .top-link { padding: 0 8px; font-size: 10px; }
   .reader-actions .hint { display: none; }
   .reader-actions .btn { flex: 1; text-align: center; }
+  /* 手机上 14px 的中文正文读起来吃力，15px 是这类阅读页的下限 */
+  .prose { font-size: 15px; }
+  /* iOS 对 font-size < 16px 的输入框会在聚焦时自动放大整页——
+     放大后要双指缩回来，输入框还可能跑出屏幕。16px 是唯一可靠的下限。 */
+  .tutor-form textarea { font-size: 16px; }
 }
 
 /* 导师区空白处的验收标准 */

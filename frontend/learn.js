@@ -252,7 +252,41 @@ function diagnosticCardHtml() {
   </div>`;
 }
 
+/* 今天到底学哪几章，先看排期。
+   排好计划后「今天」是 3 章、120 分钟，而这张卡原来只会说「按依赖顺序 ·
+   下一步第 1 章」——同一块角上两处指向不同，用户不知道该按哪个走。
+   没排过、或今天没安排（周末不学）时才退回目录顺序。 */
+function todaySlot() {
+  const plan = state.plan;
+  if (!plan || !plan.planned) return null;
+  const group = (plan.days || []).find((day) => day.is_today);
+  if (!group) return null;
+  return { group, items: (group.items || []).filter((item) => !item.done) };
+}
+
+/* 今天的卡：说得出「一共几章、多少分钟」，也能直接进第一章。
+   只报第一张——目录栏最窄 320px，三行标题会把这一角撑成半个屏幕，
+   剩下几章交给下面那张排期卡和排期页。 */
+function todayCardHtml({ items }) {
+  const first = items[0];
+  const minutes = items.reduce((sum, item) => sum + (Number(item.minutes) || 0), 0);
+  const meta = levelMeta({ ...first, done: false });
+  const rest = items.length - 1;
+  return `<div class="next-card today">
+    <small>今天的排期 · ${items.length} 章 · ${minutes} 分钟</small>
+    <b>第 ${first.no} 章 ${escapeHtml(first.title)}</b>
+    ${meta
+      ? `<span class="next-meta">${escapeHtml(meta)}${rest > 0 ? ` · 后面还有 ${rest} 章` : ''}</span>`
+      : ''}
+    <button id="nextGo" data-chapter="${escapeHtml(first.chapter_id)}">开始今天</button>
+  </div>`;
+}
+
 function nextCardHtml() {
+  // 今天还有没做完的排期章，就按排期走；做完了再让目录顺序接手说「接下来是哪章」。
+  const today = todaySlot();
+  if (today && today.items.length) return todayCardHtml(today);
+
   const next = state.course.next;
   const p = state.course.progress || {};
   if (!next) {
@@ -325,6 +359,7 @@ function planCardHtml() {
   const todayGroup = (plan.days || []).find((g) => g.is_today);
   // 只数还没学完的：今天两章学完一章后，卡片还写「今天 2 章」就是在催一件已经做完的事
   const count = todayGroup ? todayGroup.items.filter((item) => !item.done).length : 0;
+  const total = todayGroup ? todayGroup.items.length : 0;
   const left = stats.left || 0;
   const end = stats.end ? shortDay(stats.end) : '';
   // 排期排完了（每章都打了勾）：这条才是毕业，和上面「没排过、也没章可排」不是一回事。
@@ -335,10 +370,20 @@ function planCardHtml() {
       <button id="planGo">看看排期</button>
     </div>`;
   }
-  const tip = todayLevelLine(todayGroup);
+  // 今天排的章跨了段才补这一行：同一段的话，上面今天卡已经报过段名与动作，
+  // 两张卡写同一句话，看的人会以为哪里重复渲染了。
+  const todayStages = new Set(((todayGroup || {}).items || []).map((item) => item.stage));
+  const tip = todayStages.size > 1 ? todayLevelLine(todayGroup) : '';
+  // 「今天几章」交给上面那张今天卡说，这里只说总量与收尾日：
+  // 两张卡都报今天几章，等于同一句结论写两遍，还容易一处改了一处没改。
+  const todayLine = count
+    ? `还剩 ${left} 章`
+    : todayGroup
+      ? `今天 ${total} 章已完成 · 还剩 ${left} 章`
+      : `今天没有安排 · 还剩 ${left} 章`;
   return `<div class="plan-card ready">
     <small>学习排期 · ${end ? `预计 ${end} 收尾` : `${left} 章待学`}</small>
-    <b>${count ? `今天 ${count} 章 · 还剩 ${left} 章` : `今天没有安排 · 还剩 ${left} 章`}</b>
+    <b>${todayLine}</b>
     ${tip ? `<span class="plan-tip">${escapeHtml(tip)}</span>` : ''}
     <button id="planGo">查看排期</button>
   </div>`;
@@ -351,7 +396,14 @@ function renderTocFoot() {
   const diagProfile = el('diagProfile');
   if (diagProfile) diagProfile.addEventListener('click', openProfile);
   const nextGo = el('nextGo');
-  if (nextGo) nextGo.addEventListener('click', () => state.course.next && openChapter(state.course.next.id));
+  if (nextGo) {
+    nextGo.addEventListener('click', () => {
+      // 今天卡带着排期排的那一章；目录顺序卡没这个属性，仍然走 course.next
+      const target = nextGo.dataset.chapter
+        || (state.course.next && state.course.next.id);
+      if (target) openChapter(target);
+    });
+  }
   const planGo = el('planGo');
   if (planGo) planGo.addEventListener('click', openPlan);
 }
@@ -2097,22 +2149,26 @@ async function boot() {
   // 地址栏带着章节就打开它；否则从推荐的那一章开始，而不是第 1 章——
   // 用户学到一半回来，应该接着上次的位置
   const fromHash = (location.hash || '').replace('#', '');
+  // 以前这三个分支直接 return，把下面的 hashchange 一起跳过了：
+  // 从 #plan 进来的页面，之后浏览器前进/后退、或者手改地址栏都没反应。
+  // 改成 else-if 走完流程，监听一定要绑上。
+  let routed = false;
   if (fromHash === 'diagnostic') {
     openDiagnostic();
-    return;
-  }
-  if (fromHash === 'profile') {
+    routed = true;
+  } else if (fromHash === 'profile') {
     openProfile();
-    return;
-  }
-  if (fromHash === 'plan') {
+    routed = true;
+  } else if (fromHash === 'plan') {
     openPlan();
-    return;
+    routed = true;
   }
-  const known = (state.course.chapters || []).some((c) => c.id === fromHash);
-  const target = known ? fromHash : (state.course.next && state.course.next.id);
-  if (target) openChapter(target);
-  else el('readerInner').innerHTML = '<div class="empty-state"><p>这门课还没有章节。</p></div>';
+  if (!routed) {
+    const known = (state.course.chapters || []).some((c) => c.id === fromHash);
+    const target = known ? fromHash : (state.course.next && state.course.next.id);
+    if (target) openChapter(target);
+    else el('readerInner').innerHTML = '<div class="empty-state"><p>这门课还没有章节。</p></div>';
+  }
 
   // 浏览器的前进/后退、以及把 learn.html#s7c2 粘到已打开的页面上，都只会改 hash，
   // 不重新加载页面。不监听的话这两种操作看起来就是「没反应」。
