@@ -25,11 +25,37 @@ const el = (id) => document.getElementById(id);
 
 /* ---------------- 基础请求 ---------------- */
 
+// 一次「读」最多等 8 秒。浏览器对「连上了但不回包」没有默认超时：
+// 网络半死时请求会挂在 TCP 层几十秒到几分钟，页面就一直停在
+// 「正在打开课程…」，用户既看不到错，也没有按钮可按。
+const REQUEST_TIMEOUT_MS = 8000;
+
+/* 只在传了 ms 时才卡时限。重活（排期、交卷）不设，免得把还在跑的
+   请求中途掐掉——那些接口自己会返回结果。 */
+function fetchTimeout(path, options = {}, ms = 0) {
+  if (!ms) return fetch(path, options);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  return fetch(path, { ...options, signal: ctrl.signal })
+    .catch((error) => {
+      // 原生的 "The user aborted a request." 对用户没有意义，
+      // 换成能直接贴到提示里的一句话，并留个名字给上层分辨。
+      if (error.name === 'AbortError') {
+        const timeout = new Error(`等了 ${ms / 1000} 秒没有回应`);
+        timeout.name = 'TimeoutError';
+        throw timeout;
+      }
+      throw error;
+    })
+    .finally(() => clearTimeout(timer));
+}
+
 async function api(path, options = {}) {
-  const response = await fetch(path, {
+  const { timeout = 0, ...rest } = options;
+  const response = await fetchTimeout(path, {
     headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
+    ...rest,
+  }, timeout);
   if (response.status === 401) {
     location.href = '/';
     throw new Error('需要登录');
@@ -149,7 +175,8 @@ function fallbackMarkdown(src) {
 /* ---------------- 课程与目录 ---------------- */
 
 async function loadCourse() {
-  state.course = await api('/course');
+  // 首屏要等这棵树，卡住就等于白屏，所以它是唯一带时限的读接口
+  state.course = await api('/course', { timeout: REQUEST_TIMEOUT_MS });
   // 摸底卷的元信息（题数、上次成绩）用来画目录底部那张卡。
   // 拿不到就不画——诊断卷坏了不该让整页打不开。
   try {
@@ -2104,45 +2131,92 @@ function bindDrawers() {
 
 /* ---------------- 启动 ---------------- */
 
+// 重试会再走一遍 boot()。界面绑定和路由监听只能绑一次：
+// 绑两遍的表现是点一次「重试」发出两条导师提问、章节开两回。
+let uiBound = false;
+let routeBound = false;
+
+function showBoot(text) {
+  const box = el('boot');
+  box.hidden = false;
+  box.textContent = text;
+}
+
+/* 启动失败就停在这一屏：说清是哪种失败，给一颗能按的重试。
+   原先只把文字改成「课程加载失败：…」就停住，用户唯一的出路是
+   自己想到按 F5——手机上连刷新按钮都没有。 */
+function bootFail(title, error) {
+  const box = el('boot');
+  let detail = (error && error.message) || '原因不明。';
+  if (error && error.name === 'TimeoutError') {
+    detail = `后端 ${REQUEST_TIMEOUT_MS / 1000} 秒没有回应，可能卡住了或网络断了。`;
+  } else if (error instanceof TypeError) {
+    // fetch 在「连接被拒 / DNS 挂了 / 断网」时抛 TypeError，不同浏览器文案不一样
+    detail = '连不上后端，确认服务已启动。';
+  }
+  box.hidden = false;
+  box.innerHTML = `<div class="boot-fail">
+    <b>${escapeHtml(title)}</b>
+    <p>${escapeHtml(detail)}</p>
+    <button id="bootRetry" type="button">重试</button>
+  </div>`;
+  const retry = el('bootRetry');
+  retry.addEventListener('click', () => {
+    retry.disabled = true;
+    retry.textContent = '正在重试…';
+    boot();
+  });
+}
+
 async function boot() {
+  showBoot('正在打开课程…');
+
+  let status;
   try {
-    const status = await fetch('/auth/status').then((r) => r.json());
-    // 带上回来的地址，登录成功后直接跳回学习台，不用他再去首页找入口
-    if (!status.authenticated) {
-      location.href = '/?next=' + encodeURIComponent('/learn.html');
-      return;
-    }
-  } catch (e) {
-    el('boot').textContent = '连不上后端，确认服务已启动。';
+    const response = await fetchTimeout('/auth/status', {}, REQUEST_TIMEOUT_MS);
+    if (!response.ok) throw new Error(`后端返回 ${response.status}`);
+    status = await response.json();
+  } catch (error) {
+    bootFail('打不开学习台', error);
+    return;
+  }
+  // 带上回来的地址，登录成功后直接跳回学习台，不用他再去首页找入口
+  if (!status.authenticated) {
+    location.href = '/?next=' + encodeURIComponent('/learn.html');
     return;
   }
 
   el('shell').hidden = false;
   el('boot').hidden = true;
-  bindDrawers();
 
-  el('tutorForm').addEventListener('submit', (event) => {
-    event.preventDefault();
-    askTutor(el('tutorInput').value);
-  });
-  el('tutorInput').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+  if (!uiBound) {
+    bindDrawers();
+
+    el('tutorForm').addEventListener('submit', (event) => {
       event.preventDefault();
       askTutor(el('tutorInput').value);
-    }
-  });
-  // 输入框跟着内容长高，最多 120px
-  el('tutorInput').addEventListener('input', () => {
-    const node = el('tutorInput');
-    node.style.height = 'auto';
-    node.style.height = `${Math.min(node.scrollHeight, 120)}px`;
-  });
+    });
+    el('tutorInput').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        askTutor(el('tutorInput').value);
+      }
+    });
+    // 输入框跟着内容长高，最多 120px
+    el('tutorInput').addEventListener('input', () => {
+      const node = el('tutorInput');
+      node.style.height = 'auto';
+      node.style.height = `${Math.min(node.scrollHeight, 120)}px`;
+    });
+    uiBound = true;
+  }
 
   try {
     await loadCourse();
   } catch (error) {
-    el('boot').textContent = `课程加载失败：${error.message}`;
-    el('boot').hidden = false;
+    // 课程树没读出来，后面三栏都是空的，留着半张壳只会让人以为「课程没了」
+    el('shell').hidden = true;
+    bootFail('课程没读出来', error);
     return;
   }
 
@@ -2173,22 +2247,25 @@ async function boot() {
   // 浏览器的前进/后退、以及把 learn.html#s7c2 粘到已打开的页面上，都只会改 hash，
   // 不重新加载页面。不监听的话这两种操作看起来就是「没反应」。
   // 两个 self 判断是防回环：openChapter 自己也会写 hash，写了又触发这里。
-  window.addEventListener('hashchange', () => {
-    const want = (location.hash || '').replace('#', '');
-    if (want === 'diagnostic') {
-      if (state.view !== 'diagnostic') openDiagnostic();
-      return;
-    }
-    if (want === 'profile') {
-      if (state.view !== 'profile') openProfile();
-      return;
-    }
-    if (want === 'plan') {
-      if (state.view !== 'plan') openPlan();
-      return;
-    }
-    if (want && want !== state.chapterId) openChapter(want);
-  });
+  if (!routeBound) {
+    window.addEventListener('hashchange', () => {
+      const want = (location.hash || '').replace('#', '');
+      if (want === 'diagnostic') {
+        if (state.view !== 'diagnostic') openDiagnostic();
+        return;
+      }
+      if (want === 'profile') {
+        if (state.view !== 'profile') openProfile();
+        return;
+      }
+      if (want === 'plan') {
+        if (state.view !== 'plan') openPlan();
+        return;
+      }
+      if (want && want !== state.chapterId) openChapter(want);
+    });
+    routeBound = true;
+  }
 }
 
 boot();

@@ -40,11 +40,39 @@ button { cursor: pointer; }
 .boot {
   position: fixed;
   inset: 0;
+  /* 盖住顶栏和底部操作条：它们也是 fixed，只是排在后面，
+     不给层级的话失败卡背后会露出半截「上一章 / 下一章」。 */
+  z-index: 20;
   display: grid;
   place-items: center;
+  /* 失败时会盖在已经显示出来的三栏上，没底色就成了文字叠文字 */
+  background: var(--bg);
   color: var(--muted);
   font-size: 13px;
 }
+
+/* 失败态：一张小卡，说清哪种失败 + 一颗能按的重试（手机上也能按到 40px） */
+.boot-fail {
+  width: min(320px, calc(100vw - 48px));
+  padding: 18px 18px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 28px rgba(32, 36, 44, .07);
+  text-align: center;
+}
+.boot-fail b { color: var(--ink); font-size: 14px; }
+.boot-fail p { margin: 6px 0 14px; color: var(--muted); font-size: 12px; line-height: 1.65; }
+.boot-fail button {
+  min-height: 40px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+}
+.boot-fail button:disabled { opacity: .6; }
 
 .shell {
   height: 100dvh;
