@@ -11,6 +11,7 @@
     python run_diagnostic.py                          # 只出题（盲测，不带阶段）
     python run_diagnostic.py --answers "1B 2采样 3A"   # 预演判分
     python run_diagnostic.py --answers "1B 2采样" --apply   # 等价于交卷
+    python run_diagnostic.py --blank --apply          # 空卷：一题不答，0 基础入学
     python run_diagnostic.py --json                   # 机器可读
 
 答案写法：`题号+答案`，题号 1~20，之间用空格、逗号、分号都行；漏答按错算——
@@ -98,10 +99,14 @@ def main():
     parser = argparse.ArgumentParser(description="跑一轮摸底诊断")
     parser.add_argument("--course", default=course_lib.DEFAULT_COURSE)
     parser.add_argument("--answers", default="", help='例如 "1B 2采样 3A"')
+    parser.add_argument("--blank", action="store_true",
+                        help="空卷：一题不答，全按错算（0 基础入学）")
     parser.add_argument("--apply", action="store_true", help="真的写库（等价于点交卷）")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--db", default="", help="换一个库文件跑（默认 backend/chats.db）")
     args = parser.parse_args()
+    if args.blank and args.answers:
+        parser.error("--blank 和 --answers 只能给一个：空卷没有答案可填")
 
     if args.db:
         database.DB_PATH = args.db
@@ -113,7 +118,7 @@ def main():
     titles = stage_title_map(course)
 
     # 出题：只给编号、题干、选项。阶段一律不出现——写在题面上就等于提示难度。
-    if not args.answers:
+    if not args.answers and not args.blank:
         if args.json:
             print(json.dumps(public, ensure_ascii=False, indent=1))
             return 0
@@ -131,7 +136,7 @@ def main():
         print('答完把答案拼成一行回车给我，例如：1B 2采样 3A 4上下文窗口 …')
         return 0
 
-    answers, bad = parse_answers(args.answers, len(items))
+    answers, bad = ({}, []) if args.blank else parse_answers(args.answers, len(items))
     mapped = quiz_lib.diagnostic_answers(diagnostic, answers)
     scored = quiz_lib.score_diagnostic(diagnostic, mapped)
     review = quiz_lib.diagnostic_review(diagnostic, mapped)
