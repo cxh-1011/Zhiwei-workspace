@@ -9,10 +9,10 @@
       "level": 1,
       "stem": "response.usage.total_tokens 这个数字统计的是什么？",
       "options": [
-        "A. 只有模型输出的 token 数",
-        "B. 只有你发过去的输入 token 数",
+        "A. 只有模型这次输出的 token 数，不含输入",
+        "B. 只有你发过去的输入 token 数，不含输出",
         "C. 输入加输出，这次请求实际用掉的 token 总数",
-        "D. 你设置的 max_tokens 上限"
+        "D. 你设置的 max_tokens 上限，和实际用量无关"
       ],
       "answer": "C",
       "explain": "total_tokens 是这次请求实际消耗的总量，输入和输出都算。所以它大于 max_tokens 很常见——max_tokens 只管输出那一头。做预算和累加计数时必须用 total_tokens，不是拿 max_tokens 当账本。"

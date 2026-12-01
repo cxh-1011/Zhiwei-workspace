@@ -9,7 +9,7 @@
       "level": 1,
       "stem": "用 OpenAI SDK 开流式输出，正确的写法是哪种？",
       "options": [
-        "A. create(..., stream=True)，然后 for chunk in stream 取 delta.content",
+        "A. create(..., stream=True)，遍历 stream 取 delta.content",
         "B. create(..., stream=False)，然后 for chunk in response 遍历",
         "C. create(..., stream=True)，但 response 仍然一次性返回完整文本",
         "D. 必须改用 WebSocket 才能逐字返回"

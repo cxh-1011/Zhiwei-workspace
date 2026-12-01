@@ -9,10 +9,10 @@
       "level": 1,
       "stem": "ReAct 让模型「分步呼吸」，靠的是哪一种约束？",
       "options": [
-        "A. 换一个专门支持工具调用的模型",
-        "B. 在 prompt 里强制它按 Thought / Action / Action Input / Observation 的格式输出",
-        "C. 用 JSON Schema 锁住返回结构",
-        "D. 把 temperature 调到 0.7 让它自由发挥"
+        "A. 换一个专门支持工具调用的模型，再把温度调低",
+        "B. 在 prompt 里规定它按「思考 / 动作 / 参数 / 观察」四段固定输出",
+        "C. 用 JSON Schema 锁住返回结构，不合规就重试",
+        "D. 把 temperature 调到 0.7，让它自由发挥、自己找规律"
       ],
       "answer": "B",
       "explain": "ReAct 是格式，不是魔法：它不换模型，只靠 prompt 规定输出骨架。有了这个骨架，你才知道它下一步一定写 Action，才能解析、执行、把 Observation 塞回去。C 是另一个问题（锁 JSON），D 恰恰会破坏格式。"
