@@ -1002,7 +1002,8 @@ function levelMeta(item) {
   const diag = Number(item.stage_diag_level) || 0;
   const parts = [];
   if (item.stage_title) parts.push(item.stage_title);
-  // 0 不写「未测」：全错的人和没测过的人在这套数据里分不开，写出来反而像在给他下结论
+  // 0 不写等级：0 级的两种（还没测过 / 测过但没答对）在排期上动作一样，都是先读正文，
+  // 多两个字只是噪音。要分清这两种的是画像页——那里才有依据可看。
   if (level) parts.push(LEVEL_TEXT[level] || '');
   if (level && diag && diag !== level) parts.push(`诊断 ${LEVEL_TEXT[diag] || ''}`);
   // 学完的章不再劝「先读正文」：那件事已经做完了
@@ -1040,33 +1041,49 @@ function renderProfile(data) {
   const maxLevel = Math.max(1, data.max_level || 3);
   const rows = stages.map((row) => {
     const bar = Math.round((row.level / maxLevel) * 100);
-    const parts = [];
+  const parts = [];
+  // 0 级有两种：没测过，和测了但一题没答对。后者是一个**结论**，不能写成「还没测过」——
+  // 空卷入学的十段全是 0，那样写等于把他刚交的卷子当没发生。`tested` 由后端给，
+  // 老接口没有这个字段时退回「level > 0 才算测过」。
+  const tested = row.tested === undefined ? row.level > 0 : !!row.tested;
+  if (tested) {
+    const evidence = String(row.evidence || row.diag_evidence
+      || (row.level > 0 ? '没写依据' : '测过，判在 0 级'));
+    const sourceLabel = String(row.source_label || '');
     if (row.level > 0) {
-      // 依据文案自己就以「章节实测：」开头，再拼来源标签会变成「章节实测 · 章节实测：…」
-      const evidence = String(row.evidence || '没写依据');
-      const sourceLabel = String(row.source_label || '');
       parts.push(escapeHtml(sourceLabel && !evidence.startsWith(sourceLabel)
         ? `${sourceLabel} · ${evidence}`
         : (evidence || '没写依据')));
       const age = ageText(row.age_days);
       if (age) parts.push(age);
     } else {
-      parts.push('还没测过');
+      // 0 级这条只写诊断依据，不拼「摸底诊断 ·」也不写多久以前：0 分不是会过期的事实，
+      // 是「从零开始」这个结论，而且上一句已经说明是谁判的
+      parts.push(escapeHtml(evidence));
     }
+  } else {
+    parts.push('还没测过');
+  }
     const quiz = row.quiz || {};
     if (quiz.with_quiz) {
       // 覆盖度必须写出来：只答过 1 章就说「这阶段会了」，和答完 3 章不是一回事
       parts.push(`实测 ${quiz.tested}/${quiz.with_quiz} 章答过、全过 ${quiz.fully_passed} 章`);
     }
     // 摸底判的和现在不一样时才并排画：只写一个等级看不出「被实测打回来了」
+    // 文案直接用后端给的 label / diag_label：0 级在那里已经分成「0 级」和「未测」，
+    // 这里再拼一次 LEVEL_TEXT[0] 会把测过判 0 又说回「未测」。
     const shifted = row.diag_level !== row.level;
     const lowered = row.level < row.diag_level;
+    const nowText = row.label || LEVEL_TEXT[row.level] || '未测';
+    const diagText = row.diag_label || LEVEL_TEXT[row.diag_level] || '未测';
+    // 0 级写成灰字、不写成默认蓝：它是「从零开始」，不是拿到了一个等级
+    const zero = row.level ? '' : (tested ? ' zero' : '');
     const levelCell = shifted
       ? `<span class="pf-lv shift${lowered ? ' down' : ' up'}" title="${escapeHtml(row.diag_evidence || '')}">` +
-        `<span class="pf-lv-was">诊断 ${escapeHtml(LEVEL_TEXT[row.diag_level] || '未测')}</span>` +
+        `<span class="pf-lv-was">诊断 ${escapeHtml(diagText)}</span>` +
         `<span class="pf-lv-arrow">→</span>` +
-        `<span class="pf-lv-now">现 ${escapeHtml(LEVEL_TEXT[row.level] || '未测')}</span></span>`
-      : `<span class="pf-lv">${escapeHtml(row.level ? row.label : '未测')}</span>`;
+        `<span class="pf-lv-now">现 ${escapeHtml(nowText)}</span></span>`
+      : `<span class="pf-lv${zero}">${escapeHtml(nowText)}</span>`;
     const tags = [];
     // 两个标签可以同时成立：跳过权归摸底（整段仍可跳），实测只把没过的那一章拉回来。
     // 写成 else if 会让「跳过中」消失，用户以为整段不跳了，而目录里另外几章还打着跳过标。
@@ -1077,7 +1094,7 @@ function renderProfile(data) {
     const diagMark = shifted
       ? `<u aria-hidden="true" class="${lowered ? 'down' : 'up'}" style="left:${Math.round((row.diag_level / maxLevel) * 100)}%"></u>`
       : '';
-    return `<div class="pf-row${row.level ? '' : ' empty'}" data-stage="${escapeHtml(row.id)}">
+    return `<div class="pf-row${tested ? '' : ' empty'}" data-stage="${escapeHtml(row.id)}">
       <div class="pf-head">
         <span class="pf-name">${row.no}. ${escapeHtml(row.title)}</span>
         ${levelCell}
@@ -1107,7 +1124,9 @@ function renderProfile(data) {
       每一行都写着它凭什么这么判。</p>
 
     <div class="pf-list">${rows}</div>
-    <p class="diag-note">等级：未测 → 听过 → 能写 → 能讲。摸底只有选择题和填空题，最高判到「能写」；
+    <p class="diag-note">等级：0 级 → 听过 → 能写 → 能讲。0 级分两种：画成虚线框、写着<b>未测</b>的，
+      是这一段还没有结论；写着<b>0 级</b>的，是测过但一题没答对——那是结论，不是缺数据，
+      两边都从正文读起。摸底只有选择题和填空题，最高判到「能写」；
       「能讲」得靠章节里的开放题全过、且都由本地规则判过。
       等级会随章节实测改写——答满一章还错就降下来，所以摸底只负责开局定位。
       写成<b>诊断 能写 → 现 听过</b>的，就是摸底之后被章节题打回来的：冒号后面是现在的等级，

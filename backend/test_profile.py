@@ -112,6 +112,7 @@ def test_empty():
     check("十个阶段都列出来", len(data["stages"]) == 10, len(data["stages"]))
     check("全是 0 级", all(row["level"] == 0 for row in data["stages"]))
     check("标签是未测", all(row["label"] == "未测" for row in data["stages"]))
+    check("没测过的段 tested 为假", not any(row["tested"] for row in data["stages"]))
     check("没测过时 last 为 None", data["last"] is None, data["last"])
     check("measured 为 0", data["totals"]["measured"] == 0, data["totals"])
     check("没有阶段被标跳过", data["totals"]["skipping"] == 0, data["totals"])
@@ -120,6 +121,30 @@ def test_empty():
     check("阶段带序号和标题", data["stages"][0]["no"] == 1 and data["stages"][0]["title"],
           data["stages"][0])
     check("画像不写 course_progress", database.list_course_progress(COURSE) == {})
+
+
+def test_blank_diagnostic():
+    print("\n[空卷入学：全 0 是结论，不能说成「未测」]")
+    reset()
+    submit_diagnostic(set())  # 一题没答对，等同 run_diagnostic.py --blank
+    data = profile.overview(COURSE)
+    rows = stage_rows(data)
+    check("十段都是 0 级", all(row["level"] == 0 for row in data["stages"]))
+    check("标签是 0 级而不是未测",
+          all(row["label"] == "0 级" for row in data["stages"]),
+          [row["label"] for row in data["stages"]][:3])
+    check("十段都标成测过", all(row["tested"] is True for row in data["stages"]))
+    check("依据写着诊断卷 0/2",
+          all("0/2" in (row["evidence"] or "") for row in data["stages"]),
+          rows["s1"]["evidence"])
+    check("last 记 0 分/20 题",
+          data["last"]["correct"] == 0 and data["last"]["total"] == 20, data["last"])
+    check("诊断侧的标签也是 0 级",
+          all(row["diag_label"] == "0 级" for row in data["stages"]))
+    check("0 级不算跳过", all(row["skip"] is False for row in data["stages"]))
+    check("0 级不触发该复核", all(row["stale"] is False for row in data["stages"]))
+    check("measured 仍是 0：0 级不算测出了水平", data["totals"]["measured"] == 0,
+          data["totals"])
 
 
 def test_after_diagnostic():
@@ -133,8 +158,17 @@ def test_after_diagnostic():
     check("来源写摸底诊断", rows["s1"]["source_label"] == "摸底诊断", rows["s1"]["source_label"])
     check("依据写清对了几题", "2/2" in rows["s1"]["evidence"], rows["s1"]["evidence"])
     check("s1 标跳过", rows["s1"]["skip"] is True)
-    check("s4 仍是未测且不跳过",
-          rows["s4"]["level"] == 0 and rows["s4"]["skip"] is False, rows["s4"])
+    # 这一段自己踩过的坑：overview 里统计「答过几章」的局部变量也叫 tested，
+    # 行级 tested 覆盖它之后，页面会写「实测 true/3 章答过」。
+    check("quiz.tested 仍是答过几章的数字",
+          rows["s1"]["quiz"]["tested"] == 0
+          and isinstance(rows["s1"]["quiz"]["tested"], int), rows["s1"]["quiz"])
+    check("s4 判 0 级但测过：不写成未测",
+          rows["s4"]["level"] == 0 and rows["s4"]["label"] == "0 级"
+          and rows["s4"]["tested"] is True, rows["s4"])
+    check("s4 不跳过", rows["s4"]["skip"] is False, rows["s4"])
+    check("s4 依据是这次诊断的 0/2",
+          "0/2" in (rows["s4"]["evidence"] or ""), rows["s4"]["evidence"])
     check("measured 是 3", data["totals"]["measured"] == 3, data["totals"])
     check("skipping 是 3", data["totals"]["skipping"] == 3, data["totals"])
     check("last 记录对了几题", data["last"]["correct"] == 6, data["last"])
@@ -341,6 +375,7 @@ def main_():
     path, old = use_temp_db()
     try:
         test_empty()
+        test_blank_diagnostic()
         test_after_diagnostic()
         test_challenged()
         test_stale()

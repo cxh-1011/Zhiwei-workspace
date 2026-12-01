@@ -23,6 +23,21 @@ import course as course_lib
 # level 的含义与 mastery 同一套：0 未测 / 1 听过 / 2 能写 / 3 能讲。
 # 诊断卷封顶 2——选择和填空能证明「认得」，证明不了「能讲」。
 LEVEL_LABELS = {0: "未测", 1: "听过", 2: "能写", 3: "能讲"}
+
+
+def level_label(level, tested):
+    """等级文案。0 级有两种，必须分开说。
+
+    「没测过」和「测了但一题没答对」在数据里都是 `level=0`，但它们说的不是一件事：
+    前者是「还没有结论」，后者是一个**明确的结论**——他就是从零开始。空卷入学的
+    人十个阶段全是 0，全画成「未测」，等于把他刚交的卷子当没发生。
+
+    `tested` 只认「这段有没有被测过」（有一条画像行或一次诊断结论），不看分数。
+    """
+    level = max(0, min(3, int(level or 0)))
+    if level > 0:
+        return LEVEL_LABELS.get(level, "")
+    return "0 级" if tested else "未测"
 # 等级是谁给的。画像上要写清来源，否则「2 级」看起来像官方评定，
 # 实际可能只是两张选择题。
 SOURCE_LABELS = {"diagnostic": "摸底诊断", "quiz": "章节实测", "manual": "你自己评的"}
@@ -114,15 +129,18 @@ def summary(course_id):
     """
     last = database.latest_diagnostic(course_id)
     skills = database.list_profile_skills(course_id)
-    levels = {
-        stage: {
-            "level": int(row.get("level") or 0),
-            "label": LEVEL_LABELS.get(int(row.get("level") or 0), ""),
+    levels = {}
+    for stage, row in skills.items():
+        level = int(row.get("level") or 0)
+        # 画像表里有这一行，就说明这一段被测过（0 分也是结论）
+        tested = True
+        levels[stage] = {
+            "level": level,
+            "label": level_label(level, tested),
+            "tested": tested,
             "evidence": row.get("evidence") or "",
             "updated_at": row.get("updated_at"),
         }
-        for stage, row in skills.items()
-    }
     return {
         "last": None if not last else {
             "id": last["id"], "at": last.get("finished_at") or last.get("created_at"),
@@ -411,6 +429,12 @@ def overview(course_id):
         age = _days_since(skill.get("updated_at"))
         diag_row = diag.get(stage_id) or {}
         diag_level = max(0, min(3, int(diag_row.get("level") or 0)))
+        # 「测过」= 有画像行或有一次诊断结论，跟分数无关。只用来分清 0 级的两种含义，
+        # 不参与跳过、排期、过期这些真正的判定。
+        # 变量名不能叫 tested：上面 `with_quiz = tested = fully = failed = 0` 里那个
+        # tested 是「答过几章的计数」，覆盖掉它，页面就会写「实测 true/3 章答过」。
+        judged = bool(skill) or bool(diag_row)
+        diag_tested = bool(diag_row)
         diag_evidence = ""
         if diag_row:
             if diag_row.get("total") is not None:
@@ -423,13 +447,16 @@ def overview(course_id):
             "no": index + 1,
             "title": stage.get("title") or stage_id,
             "level": level,
-            "label": LEVEL_LABELS.get(level, ""),
+            "label": level_label(level, judged),
+            "tested": judged,
             "evidence": skill.get("evidence") or "",
             "source": source,
             "source_label": SOURCE_LABELS.get(source, ""),
             "updated_at": skill.get("updated_at"),
             "age_days": age,
             "diag_level": diag_level,
+            "diag_tested": diag_tested,
+            "diag_label": level_label(diag_level, diag_tested),
             "diag_evidence": diag_evidence,
             # 跳过权只归诊断：实测把等级降下来不能把整段拉回计划，
             # 也不能反过来把没测过的章说成可跳过（见 course.skip_stages）
