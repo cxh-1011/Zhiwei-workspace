@@ -38,6 +38,7 @@ import course as course_lib
 import quiz as quiz_lib
 import profile as profile_lib
 import schedule as schedule_lib
+import learning_contract as learning_contract_lib
 import projects as projects_lib
 import checks as checks_lib
 import runtimes as runtimes_lib
@@ -65,6 +66,7 @@ from database import (
     list_course_progress, set_course_progress, add_course_question, list_course_questions,
     get_plan_settings, save_plan_settings, list_plan_slots, replace_plan_slots, delete_plan,
     set_parked_chapters,
+    get_learning_contract, save_learning_contract,
     set_project_check, delete_project, get_project as get_project_row,
 )
 
@@ -1439,6 +1441,20 @@ class PlanBuildRequest(BaseModel):
     note: str = Field("", max_length=2000)
 
 
+class LearningContractRequest(BaseModel):
+    role: str = Field(..., min_length=2, max_length=120)
+    background: str = Field(..., min_length=2, max_length=1000)
+    goal: str = Field(..., min_length=4, max_length=1000)
+    outcome: str = Field(..., min_length=4, max_length=1000)
+    deadline: str = Field("", max_length=10)
+    weekly_note: str = Field("", max_length=500)
+    workspace_note: str = Field("", max_length=500)
+    # 首次建立契约时顺手生成可执行周计划；后端仍是唯一的日期与依赖计算者。
+    start_date: str | None = Field(None, max_length=10)
+    weekdays: str | None = Field(None, max_length=32)
+    minutes: int | None = Field(None, ge=10, le=480)
+
+
 class ProjectCreateRequest(BaseModel):
     # 名字是给人看的，只限长度；目录名由后端从它转出来（中文转不出就用章节号兜底）。
     name: str = Field(..., min_length=1, max_length=40)
@@ -1450,6 +1466,67 @@ class PlanRescheduleRequest(BaseModel):
     strategy: str = Field("shift", max_length=16)
 
 
+@app.get("/learning-contract")
+def get_learning_contract_view(course_id: str = course_lib.DEFAULT_COURSE):
+    try:
+        course = course_lib.decorate(course_lib.load_course(course_id), course_id)
+    except course_lib.CourseError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _contract_payload(course, course_id)
+
+
+@app.put("/learning-contract")
+def update_learning_contract(data: LearningContractRequest,
+                             course_id: str = course_lib.DEFAULT_COURSE):
+    """保存学习契约，并在用户给出时间投入时生成第一版可执行周计划。"""
+    deadline = (data.deadline or "").strip()
+    if deadline:
+        try:
+            if date.fromisoformat(deadline) < date.today():
+                raise ValueError("past")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="目标日期应是今天或之后的 YYYY-MM-DD") from exc
+    try:
+        course = course_lib.decorate(course_lib.load_course(course_id), course_id)
+    except course_lib.CourseError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    save_learning_contract(
+        course_id, data.role.strip(), data.background.strip(), data.goal.strip(),
+        data.outcome.strip(), deadline, data.weekly_note.strip(), data.workspace_note.strip(),
+    )
+
+    # 只有用户实际填写了时间设置才排期。修改职业目标不该悄悄改掉他已经安排好的日子。
+    plan = None
+    if data.start_date is not None or data.weekdays is not None or data.minutes is not None:
+        existing = get_plan_settings(course_id) or {}
+        settings = {
+            "start_date": data.start_date or existing.get("start_date"),
+            "weekdays": data.weekdays or existing.get("weekdays"),
+            "minutes": data.minutes if data.minutes is not None else existing.get("minutes"),
+            "include_skipped": bool(existing.get("include_skipped")),
+            "catch_up": existing.get("catch_up") or "shift",
+        }
+        try:
+            built = schedule_lib.build(course, settings)
+        except schedule_lib.PlanError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        normalized = built["settings"]
+        save_plan_settings(
+            course_id, normalized["start_date"],
+            ",".join(str(day) for day in normalized["weekdays"]), normalized["minutes"],
+            normalized["include_skipped"], normalized["catch_up"],
+            schedule_lib.signature(course, normalized["include_skipped"]),
+        )
+        set_parked_chapters(course_id, [])
+        slots = replace_plan_slots(course_id, built["slots"])
+        plan = _plan_payload(course, get_plan_settings(course_id), slots, course_id)
+
+    payload = _contract_payload(course, course_id)
+    payload["plan"] = plan
+    return payload
+
+
 def _stage_levels(course_id):
     """每段两个等级（现值 / 诊断值）。口径在 `profile.stage_levels`。
 
@@ -1458,6 +1535,18 @@ def _stage_levels(course_id):
     等级只贴展示，不参与分钟与天数——要排哪些章走 `course.skip_stages`。
     """
     return profile_lib.stage_levels(course_id)
+
+
+def _contract_payload(course, course_id):
+    """学习契约和里程碑的唯一组装点，目录页和独立页不各算一份。"""
+    try:
+        projects = projects_lib.list_for(course_id)
+    except Exception:
+        logger.warning("读取学习契约的项目映射失败", exc_info=True)
+        projects = []
+    return learning_contract_lib.overview(
+        course, get_learning_contract(course_id), projects,
+    )
 
 
 def _plan_payload(course, settings_row, slots, course_id=course_lib.DEFAULT_COURSE):

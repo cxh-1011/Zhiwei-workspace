@@ -885,6 +885,52 @@ button { cursor: pointer; }
 .plan-card.done { background: #fbfbfd; border-style: dashed; }
 .plan-card.done b { color: #4a5183; }
 
+/* 学习契约放在目录脚，而不是另塞一个顶栏入口：它和「下一步」「排期」一样，
+   都是在回答“我为什么现在做这件事”。初次设定用浅紫色，保存后弱化成路线摘要。 */
+.contract-card {
+  margin-top: 9px;
+  padding: 9px 10px;
+  border: 1px solid #dde2f7;
+  border-radius: 9px;
+  background: #fbfbff;
+}
+.contract-card.start { border-style: dashed; background: #f8f9ff; }
+.contract-card small { display: block; color: #7a82c0; font-size: 9px; letter-spacing: .06em; }
+.contract-card b { display: block; margin-top: 3px; color: #424b88; font-size: 10.5px; font-weight: 500; line-height: 1.55; }
+.contract-card button {
+  margin-top: 7px; padding: 5px 9px; border: 0; border-radius: 6px;
+  background: var(--accent); color: #fff; font-size: 10px;
+}
+
+/* 契约表单只收集会影响路线的事实。textarea 给足高度，避免用户把目标压成一句口号。 */
+.contract-form {
+  display: grid; gap: 12px; margin: 18px 0 24px; padding: 16px;
+  border: 1px solid var(--line-2); border-radius: 12px; background: #fcfcfe;
+}
+.contract-form > label, .contract-grid > label {
+  display: grid; gap: 6px; color: var(--ink-2); font-size: 11.5px; line-height: 1.5;
+}
+.contract-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+.contract-form input, .contract-form textarea {
+  box-sizing: border-box; width: 100%; padding: 7px 8px; border: 1px solid var(--line);
+  border-radius: 7px; background: #fff; color: var(--ink); font: inherit;
+}
+.contract-form textarea { min-height: 70px; resize: vertical; line-height: 1.6; }
+.contract-inline { display: flex; align-items: center; gap: 6px; }
+.contract-inline input { width: 76px; }
+.contract-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-top: 2px; }
+
+.milestones { margin: 4px 0 24px; }
+.milestone { margin-top: 9px; padding: 12px 13px; border: 1px solid var(--line-2); border-radius: 10px; background: #fff; }
+.milestone.doing { border-color: #cfd6f7; background: #fafbff; }
+.milestone.done { border-color: #cfe8da; background: #fbfffc; }
+.milestone-head { display: flex; align-items: baseline; gap: 8px; }
+.milestone-head b { color: var(--ink); font-size: 12.5px; }
+.milestone-head small { color: #7480bd; font-size: 10px; }
+.milestone.done .milestone-head small { color: var(--ok); }
+.milestone p { margin: 6px 0; color: var(--ink-2); font-size: 11.5px; line-height: 1.7; }
+.milestone-meta { color: var(--muted); font-size: 10.5px; line-height: 1.6; }
+
 /* 设置区 */
 .plan-settings {
   margin: 16px 0 20px;
@@ -1283,6 +1329,7 @@ button { cursor: pointer; }
 @media (max-width: 720px) {
   .proj { margin-top: 20px; padding: 13px 13px 11px; }
   .proj-act { padding: 3px 7px; }
+  .contract-grid { grid-template-columns: 1fr; }
 }
 
 /* ---------- 触控目标 ---------- */
@@ -1313,7 +1360,7 @@ button { cursor: pointer; }
      一个动作一个盒子，撑高不影响版式，只是别再让人用指尖去戳 */
   .next-card button, .plan-card button, .diag-card button,
   .plan-strategies button, .plan-stale button, .plan-done button,
-  .proj-act, .proj-new button { min-height: 40px; padding: 0 12px; }
+  .proj-act, .proj-new button, .contract-card button { min-height: 40px; padding: 0 12px; }
   .plan-clear { min-height: 40px; }
   /* 排期页那一行：标题本身就是「点开这一章」的按钮（原来只有一行字高 19px），
      右边「标记学完」是 22px */
@@ -1328,6 +1375,7 @@ button { cursor: pointer; }
   .plan-row input[type="number"],
   .q-blank, .q-text { min-height: 40px; }
   .proj-new input { min-height: 40px; }
+  .contract-form input, .contract-form textarea { min-height: 40px; }
   .tutor-form textarea { min-height: 40px; }
   .tutor-form button { min-height: 40px; }
 }

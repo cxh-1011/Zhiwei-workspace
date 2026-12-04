@@ -14,6 +14,7 @@ const state = {
   diagInfo: null,
   diagResult: null,
   plan: null,
+  contract: null,
   // 这一章的项目列表（/projects?chapter_id=）。对话框上的 project_id 来自 activeProject，
   // 切章就清空——不然在第 10 章带着第 11 章的项目说话，验收脚本会对错题。
   projects: [],
@@ -191,6 +192,12 @@ async function loadCourse() {
   } catch (error) {
     state.plan = null;
   }
+  // 契约读不到不阻塞课程：老数据库升级前、或接口短暂失败时仍能照常学习。
+  try {
+    state.contract = await api('/learning-contract');
+  } catch (error) {
+    state.contract = null;
+  }
   renderProgress();
   renderToc();
   renderTocFoot();
@@ -276,6 +283,26 @@ function diagnosticCardHtml() {
     <small>${escapeHtml(sub)}</small>
     <b>${escapeHtml(text)}</b>
     ${actions}
+  </div>`;
+}
+
+function contractCardHtml() {
+  const payload = state.contract;
+  if (!payload) return '';
+  const contract = payload.contract;
+  if (!contract) {
+    return `<div class="contract-card start">
+      <small>先定学习契约</small>
+      <b>说清你要做成什么，课程和项目才会指向同一个成果</b>
+      <button id="contractGo">开始设定</button>
+    </div>`;
+  }
+  const milestones = payload.milestones || [];
+  const done = milestones.filter((item) => item.status === 'done').length;
+  return `<div class="contract-card">
+    <small>学习契约 · ${done}/${milestones.length} 个里程碑已完成</small>
+    <b>${escapeHtml(contract.outcome || contract.goal)}</b>
+    <button id="contractGo">查看路线</button>
   </div>`;
 }
 
@@ -417,7 +444,9 @@ function planCardHtml() {
 }
 
 function renderTocFoot() {
-  el('tocFoot').innerHTML = diagnosticCardHtml() + nextCardHtml() + planCardHtml();
+  el('tocFoot').innerHTML = contractCardHtml() + diagnosticCardHtml() + nextCardHtml() + planCardHtml();
+  const contractGo = el('contractGo');
+  if (contractGo) contractGo.addEventListener('click', openContract);
   const diagGo = el('diagGo');
   if (diagGo) diagGo.addEventListener('click', openDiagnostic);
   const diagProfile = el('diagProfile');
@@ -1146,6 +1175,123 @@ function renderProfile(data) {
   el('reader').scrollTop = 0;
   el('pfAgain').addEventListener('click', openDiagnostic);
   el('pfBack').addEventListener('click', backToCourse);
+}
+
+/* ---------------- 学习契约与成果路线 ---------------- */
+
+function milestoneHtml(item) {
+  const status = item.status || 'next';
+  const label = status === 'done' ? '已完成' : (status === 'doing' ? '进行中' : '下一步');
+  const project = item.project || {};
+  const projects = (project.items || []).map((row) =>
+    `<span>${escapeHtml(row.name)}${row.check_ok === true ? ' · 已验收' : ''}</span>`).join('、');
+  return `<article class="milestone ${status}">
+    <div class="milestone-head"><b>${escapeHtml(item.title)}</b><small>${label}</small></div>
+    <p>${escapeHtml(item.deliverable)}</p>
+    <div class="milestone-meta">课程 ${item.chapters_ready || 0}/${item.chapters_total || 0} 章
+      · 项目 ${project.accepted || 0} 个已验收${projects ? ` · ${projects}` : ''}</div>
+  </article>`;
+}
+
+async function openContract() {
+  state.view = 'contract';
+  state.chapterId = '';
+  location.hash = 'contract';
+  closeDrawers();
+  el('tutorWhere').textContent = '正在设定学习契约';
+  el('tutorLog').innerHTML = `<div class="tutor-hint"><p>先把目标、成果和投入时间说清楚。
+    系统只用这些明确事实映射课程、项目与日程；它不会替你猜职业方向。</p></div>`;
+  el('tutorQuick').innerHTML = '';
+  el('readerInner').innerHTML = '<div class="empty-state"><p>正在读取学习契约…</p></div>';
+  try {
+    state.contract = await api('/learning-contract');
+    renderContract(state.contract);
+  } catch (error) {
+    el('readerInner').innerHTML = `<div class="empty-state"><p>${escapeHtml(error.message)}</p></div>`;
+  }
+}
+
+function renderContract(payload) {
+  const contract = payload.contract || {};
+  const settings = (state.plan && state.plan.settings) || {};
+  const checked = new Set(settings.weekdays || [1, 2, 3, 4, 5]);
+  const weekdays = [1, 2, 3, 4, 5, 6, 7].map((day) => `
+    <label class="plan-wd ${checked.has(day) ? 'on' : ''}">
+      <input type="checkbox" data-contract-day="${day}" ${checked.has(day) ? 'checked' : ''}>${'一二三四五六日'[day - 1]}
+    </label>`).join('');
+  const route = (payload.milestones || []).map(milestoneHtml).join('');
+  const title = payload.needs_onboarding ? '先约定：你要学成什么样' : '你的学习契约与成果路线';
+  const desc = payload.needs_onboarding
+    ? '填完后会立即生成一份以课程阶段和项目验收为依据的路线；每天的安排仍由程序按你的可用时间计算。'
+    : '路线的每一段都由课程进度和项目验收共同驱动。完成章节并不自动等于交付了项目。';
+  el('readerInner').innerHTML = `
+    <div class="reader-top"><span class="stage-tag">学习契约</span><span>目标 → 课程 → 项目成果</span></div>
+    <h1 class="diag-title">${title}</h1>
+    <p class="diag-desc">${desc}</p>
+    <form class="contract-form" id="contractForm">
+      <div class="contract-grid">
+        <label>你的专业 / 当前角色
+          <input id="contractRole" maxlength="120" required value="${escapeHtml(contract.role || '')}" placeholder="例如：计算机硕士 / 后端工程师"></label>
+        <label>目标日期（可选）
+          <input id="contractDeadline" type="date" value="${escapeHtml(contract.deadline || '')}"></label>
+      </div>
+      <label>现在的基础
+        <textarea id="contractBackground" required maxlength="1000" placeholder="例如：会 Python 和 FastAPI，没做过向量检索和 Agent 评测">${escapeHtml(contract.background || '')}</textarea></label>
+      <label>学习目标
+        <textarea id="contractGoal" required maxlength="1000" placeholder="例如：能够独立设计、调试并解释一个研究型 Agent">${escapeHtml(contract.goal || '')}</textarea></label>
+      <label>最后要交付的成果
+        <textarea id="contractOutcome" required maxlength="1000" placeholder="例如：完成一个可演示的文献检索与研究辅助 Agent，附 README、测试和评测记录">${escapeHtml(contract.outcome || '')}</textarea></label>
+      <div class="contract-grid">
+        <label>从哪天开始
+          <input id="contractStart" type="date" value="${escapeHtml(settings.start_date || (state.plan && state.plan.today) || '')}"></label>
+        <label>每天可投入
+          <span class="contract-inline"><input id="contractMinutes" type="number" min="10" max="480" step="10" value="${Number(settings.minutes || 90)}"> 分钟</span></label>
+      </div>
+      <div class="plan-row"><span class="plan-label">每周学习日</span><div class="plan-weekdays">${weekdays}</div></div>
+      <label>时间约束或偏好（可选）
+        <input id="contractWeekly" maxlength="500" value="${escapeHtml(contract.weekly_note || '')}" placeholder="例如：周三只做复习；实验室开会时不要排重任务"></label>
+      <label>项目工作区偏好（可选，仅记录）
+        <input id="contractWorkspace" maxlength="500" value="${escapeHtml(contract.workspace_note || '')}" placeholder="例如：希望项目放在 D:\\Agent-Labs；实际目录仍由安全工作区配置决定"></label>
+      <div class="contract-actions"><button class="btn primary" type="submit">保存契约并生成路线</button><span id="contractHint" class="hint"></span></div>
+    </form>
+    <section class="milestones"><h2 class="diag-h2">课程—项目里程碑</h2>
+      ${route || '<p class="empty-hint">先保存学习契约，系统会在这里展开路线。</p>'}</section>`;
+  el('reader').scrollTop = 0;
+  el('contractForm').addEventListener('submit', submitContract);
+  el('readerInner').querySelectorAll('[data-contract-day]').forEach((box) => {
+    box.addEventListener('change', () => box.closest('.plan-wd').classList.toggle('on', box.checked));
+  });
+}
+
+async function submitContract(event) {
+  event.preventDefault();
+  const hint = el('contractHint');
+  const weekdays = [...el('readerInner').querySelectorAll('[data-contract-day]:checked')]
+    .map((box) => box.dataset.contractDay).join(',');
+  if (!weekdays) { hint.textContent = '至少选择一个学习日。'; return; }
+  const payload = {
+    role: el('contractRole').value.trim(), background: el('contractBackground').value.trim(),
+    goal: el('contractGoal').value.trim(), outcome: el('contractOutcome').value.trim(),
+    deadline: el('contractDeadline').value, weekly_note: el('contractWeekly').value.trim(),
+    workspace_note: el('contractWorkspace').value.trim(), start_date: el('contractStart').value,
+    weekdays, minutes: Number(el('contractMinutes').value || 0),
+  };
+  if (!payload.role || !payload.background || !payload.goal || !payload.outcome) {
+    hint.textContent = '角色、基础、学习目标和最终成果都需要写。'; return;
+  }
+  const button = el('contractForm').querySelector('[type="submit"]');
+  button.disabled = true; button.textContent = '正在生成路线…';
+  try {
+    const result = await api('/learning-contract', { method: 'PUT', body: JSON.stringify(payload) });
+    state.contract = result;
+    if (result.plan) state.plan = result.plan;
+    await loadCourse();
+    renderContract(state.contract);
+    renderTocFoot();
+  } catch (error) {
+    hint.textContent = error.message;
+    button.disabled = false; button.textContent = '保存契约并生成路线';
+  }
 }
 
 /* ---------------- 学习排期 ---------------- */
@@ -2255,6 +2401,9 @@ async function boot() {
   } else if (fromHash === 'plan') {
     openPlan();
     routed = true;
+  } else if (fromHash === 'contract') {
+    openContract();
+    routed = true;
   }
   if (!routed) {
     const known = (state.course.chapters || []).some((c) => c.id === fromHash);
@@ -2279,6 +2428,10 @@ async function boot() {
       }
       if (want === 'plan') {
         if (state.view !== 'plan') openPlan();
+        return;
+      }
+      if (want === 'contract') {
+        if (state.view !== 'contract') openContract();
         return;
       }
       if (want && want !== state.chapterId) openChapter(want);

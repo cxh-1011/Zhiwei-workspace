@@ -243,6 +243,25 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_plan_slots_course ON plan_slots(course_id, day, seq)"
     )
 
+    # 学习契约是一门课的一份「为什么学、最后交付什么、每周怎么投入」的事实。
+    # 它和画像分开：画像回答「已经会什么」，契约回答「要往哪里去」。两者混成
+    # 一段模型记忆，后面就无法解释某个里程碑和某天任务为什么会出现在计划里。
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS learning_contracts(
+        course_id TEXT PRIMARY KEY,
+        role TEXT NOT NULL DEFAULT '',
+        background TEXT NOT NULL DEFAULT '',
+        goal TEXT NOT NULL DEFAULT '',
+        outcome TEXT NOT NULL DEFAULT '',
+        deadline TEXT DEFAULT '',
+        weekly_note TEXT DEFAULT '',
+        workspace_note TEXT DEFAULT '',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+
+
     # 学习沙箱的项目：一行对应磁盘上的一个目录。目录才是真相，这张表只记
     # 「谁建的、属于哪一章、上次验收结果」。用户在资源管理器里把目录删了，
     # 表还在——列表里标成「目录不见了」，而不是假装项目还在。
@@ -1263,6 +1282,43 @@ def delete_plan(course_id):
     conn.execute("DELETE FROM plan_settings WHERE course_id=?", (course_id,))
     conn.commit()
     conn.close()
+
+
+# ======================
+# 学习契约
+# ======================
+
+def get_learning_contract(course_id):
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute(
+        "SELECT course_id,role,background,goal,outcome,deadline,weekly_note,workspace_note,"
+        "created_at,updated_at FROM learning_contracts WHERE course_id=?",
+        (course_id,),
+    ).fetchone()
+    conn.close()
+    if not row:
+        return None
+    keys = ("course_id", "role", "background", "goal", "outcome", "deadline",
+            "weekly_note", "workspace_note", "created_at", "updated_at")
+    return dict(zip(keys, row))
+
+
+def save_learning_contract(course_id, role, background, goal, outcome, deadline="",
+                           weekly_note="", workspace_note=""):
+    """整份覆盖保存：契约是一个整体，不能留下半份旧目标和半份新目标。"""
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute(
+        "INSERT INTO learning_contracts(course_id,role,background,goal,outcome,deadline,"
+        "weekly_note,workspace_note,updated_at) VALUES(?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP) "
+        "ON CONFLICT(course_id) DO UPDATE SET role=excluded.role,"
+        "background=excluded.background,goal=excluded.goal,outcome=excluded.outcome,"
+        "deadline=excluded.deadline,weekly_note=excluded.weekly_note,"
+        "workspace_note=excluded.workspace_note,updated_at=CURRENT_TIMESTAMP",
+        (course_id, role, background, goal, outcome, deadline, weekly_note, workspace_note),
+    )
+    conn.commit()
+    conn.close()
+    return get_learning_contract(course_id)
 
 
 # ======================
