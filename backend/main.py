@@ -1,4 +1,5 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -100,6 +101,99 @@ app.add_middleware(
     allow_headers=["*"],
 
 )
+
+
+# ======================
+# 422 的说法
+# ======================
+# FastAPI 默认把 Pydantic 的错误列表原样放进 detail。前端把 detail 塞进 Error 时，
+# 数组会被拼成 "[object Object],[object Object]"——学习契约表单填错一个字，
+# 提示栏里就是这串东西。这里统一翻成一句中文：哪个字段、哪里不对。
+# detail 保持字符串，任何客户端都不会再拿到数组。
+
+_FIELD_LABELS = {
+    "role": "角色", "background": "已有基础", "goal": "学习目标",
+    "outcome": "最终成果", "deadline": "目标日期", "weekly_note": "每周特殊安排",
+    "workspace_note": "工作区说明", "start_date": "开始日期",
+    "weekdays": "学习日", "minutes": "每天学习分钟数",
+    "name": "名称", "chapter_id": "章节", "course_id": "课程",
+    "item_id": "题号", "answer": "答案", "seconds": "用时",
+    "strategy": "调整方式", "note": "备注", "message": "消息",
+}
+
+_TYPE_NAMES = {
+    "string": "文字", "int": "数字", "float": "数字", "bool": "是或否",
+    "date": "日期（YYYY-MM-DD）", "datetime": "日期时间",
+}
+
+
+def _field_key(loc):
+    """错误定位里最后一个有意义的名字，如 ("body","role") -> "role"。"""
+    parts = [str(part) for part in (loc or ())
+             if str(part) not in ("body", "query", "path", "header", "cookie")]
+    if not parts:
+        return ""
+    last = parts[-1]
+    # 列表下标（如 must.0.any）对人没有意义，往上取一层
+    if last.isdigit() and len(parts) > 1:
+        last = parts[-2]
+    return last
+
+
+def _field_label(loc):
+    key = _field_key(loc)
+    if not key:
+        return "请求内容"
+    return _FIELD_LABELS.get(key, key)
+
+
+def _error_reason(err):
+    kind = str(err.get("type") or "")
+    ctx = err.get("ctx") or {}
+    if kind == "missing":
+        return "必填"
+    if kind in ("string_too_short", "too_short"):
+        return "至少 %s 个字" % ctx["min_length"] if "min_length" in ctx else "太短"
+    if kind in ("string_too_long", "too_long"):
+        return "最多 %s 个字" % ctx["max_length"] if "max_length" in ctx else "太长"
+    if kind in ("greater_than_equal", "greater_than"):
+        return "不能小于 %s" % ctx.get("ge", ctx.get("gt"))
+    if kind in ("less_than_equal", "less_than"):
+        return "不能大于 %s" % ctx.get("le", ctx.get("lt"))
+    if kind == "value_error":
+        # 自定义校验抛的话里通常已经说清楚了，去掉 Pydantic 加的前缀
+        return str(err.get("msg") or "").replace("Value error, ", "") or "内容不符合要求"
+    if kind.endswith("_parsing") or kind.endswith("_type"):
+        base = kind.split("_")[0]
+        return "需要填%s" % _TYPE_NAMES.get(base, "有效值")
+    return str(err.get("msg") or "格式不对")
+
+
+def _describe_validation(errors):
+    lines = []
+    for err in errors or ():
+        text = "%s：%s" % (_field_label(err.get("loc")), _error_reason(err))
+        if text not in lines:
+            lines.append(text)
+    if not lines:
+        return "提交的内容格式不对"
+    text = "；".join(lines[:3])
+    if len(lines) > 3:
+        text += "；另有 %d 处" % (len(lines) - 3)
+    return text
+
+
+@app.exception_handler(RequestValidationError)
+async def describe_validation_error(request, exc):
+    errors = list(exc.errors())
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": _describe_validation(errors),
+            # 字段原名留给前端定位，不给整份 Pydantic 原文——里面可能带异常对象
+            "fields": sorted({_field_key(e.get("loc")) for e in errors} - {""}),
+        },
+    )
 
 
 # ======================

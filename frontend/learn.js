@@ -51,6 +51,19 @@ function fetchTimeout(path, options = {}, ms = 0) {
     .finally(() => clearTimeout(timer));
 }
 
+/* 后端偶尔会把 detail 给成对象或数组（FastAPI 的 422 原始形状就是这样），
+   直接塞进 Error 会显示成 "[object Object]"。这里把任何形状都说成人话。 */
+function errorText(detail) {
+  if (typeof detail === 'string') return detail.trim();
+  if (Array.isArray(detail)) {
+    return detail.map((item) => errorText(item)).filter(Boolean).join('；');
+  }
+  if (detail && typeof detail === 'object') {
+    return errorText(detail.detail || detail.msg || detail.message || detail.error || '');
+  }
+  return detail === null || detail === undefined ? '' : String(detail);
+}
+
 async function api(path, options = {}) {
   const { timeout = 0, ...rest } = options;
   const response = await fetchTimeout(path, {
@@ -65,7 +78,11 @@ async function api(path, options = {}) {
     let detail = '请求失败';
     try {
       const body = await response.json();
-      detail = body.detail || detail;
+      // 有的接口返回 {detail}，有的直接把一句话当 body
+      const text = errorText(
+        body && typeof body === 'object' && 'detail' in body ? body.detail : body
+      );
+      if (text) detail = text;
     } catch (e) { /* 非 JSON 响应，用默认文案 */ }
     throw new Error(detail);
   }
