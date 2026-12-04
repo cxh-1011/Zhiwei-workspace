@@ -236,6 +236,39 @@ def test_rubric():
 
 # ---------- 未知题型 ----------
 
+def test_min_points():
+    print("\n[题级放宽：说中几个要点算过]")
+
+    def item(**extra):
+        data = {
+            "id": "t-q1", "kind": "rubric", "level": 2, "stem": "说三件事。",
+            "must": [{"point": "第一件", "any": ["阿尔法"]},
+                     {"point": "第二件", "any": ["贝塔"]},
+                     {"point": "第三件", "any": ["伽马"]}],
+            "forbid": ["算了不写"],
+        }
+        data.update(extra)
+        return data
+
+    two = "阿尔法这件事要说清楚，贝塔这件事也要说清楚。"
+    one = "阿尔法这件事要说清楚，别的先不提了。"
+
+    plain = quiz.grade(item(), two)
+    check("默认要求全部要点：2/3 不过", plain["score"] == 67 and not plain["passed"], plain)
+    check("默认 2/3 仍送模型复核", plain["needs_model"] is True, plain)
+
+    relaxed = quiz.grade(item(min_points=2), two)
+    check("min_points=2 时 2/3 判过", relaxed["passed"] is True, relaxed)
+    check("放宽只改结论、不改分数", relaxed["score"] == 67, relaxed)
+    check("放宽后不再送模型", relaxed["needs_model"] is False, relaxed)
+    check("依据里说明放宽", "就算过" in relaxed["detail"], relaxed["detail"])
+    check("放宽也要够数：1/3 不过", not quiz.grade(item(min_points=2), one)["passed"])
+
+    for bad in (0, 5, "二", True, 2.5):
+        result = quiz.grade(item(min_points=bad), two)
+        check("min_points=%r 配错时退回全部要点" % (bad,), not result["passed"], result)
+
+
 def test_bad_kind():
     print("\n[异常输入]")
     check("未知题型给 0", quiz.grade({"kind": "essay"}, "随便答")["score"] == 0)
@@ -482,6 +515,7 @@ def main_():
     test_choice()
     test_blank()
     test_rubric()
+    test_min_points()
     test_bad_kind()
     test_public()
     test_load()

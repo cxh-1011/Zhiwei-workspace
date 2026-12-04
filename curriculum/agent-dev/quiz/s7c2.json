@@ -31,11 +31,12 @@
       "kind": "rubric",
       "objective": 2,
       "level": 2,
+      "min_points": 2,
       "stem": "用户点「停止」后，怎么保证程序不卡死、也不继续计费？说清你要做的三步。",
       "must": [
         {
           "point": "取消任务或关闭连接，让服务端停止生成",
-          "any": ["关闭连接", "取消任务", "cancel", "断开", "aclose"]
+          "any": ["关闭连接", "取消任务", "cancel", "断开", "aclose", "中断"]
         },
         {
           "point": "捕获 CancelledError 并清理临时文件、连接等资源",

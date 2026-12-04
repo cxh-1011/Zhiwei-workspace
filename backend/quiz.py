@@ -163,11 +163,11 @@ def _point_hit(point, text):
     return True
 
 
-def _result(score, detail, needs_model=False):
+def _result(score, detail, needs_model=False, passed=None):
     score = max(0, min(100, int(score)))
     return {
         "score": score,
-        "passed": score >= PASS_SCORE,
+        "passed": score >= PASS_SCORE if passed is None else bool(passed),
         "detail": detail,
         "grader": "local",
         "needs_model": bool(needs_model),
@@ -291,18 +291,44 @@ def _grade_rubric(item, answer):
             miss_point.append(point)
 
     score = round(len(hit_index) * 100 / len(must))
+    need = _min_points(item, len(must))
+    passed = len(hit_index) >= need
     if miss_point:
         detail = "说到 %d / %d 个要点，还差：%s" % (
             len(hit_index), len(must),
             "；".join(_point_label(point) for point in miss_point),
         )
+        if passed:
+            detail += "（这题说中 %d 个就算过）" % need
     else:
         detail = "要点都说到了（%d / %d）" % (len(hit_index), len(must))
 
-    # 完全没沾边就不必再问模型：模型救不回一个连关键词都没碰到的答案。
-    # 只有「沾了一部分但不够」才是真模糊，值得花一次调用。
-    needs_model = 0 < score < PASS_SCORE
-    return _result(score, detail, needs_model=needs_model)
+    # 放宽过了的题不必再问模型；只有「沾了一部分但还不够」才是真模糊，值得花一次调用。
+    needs_model = (not passed) and score > 0
+    return _result(score, detail, needs_model=needs_model, passed=passed)
+
+
+def _min_points(item, total):
+    """这道题说中几个要点就算过。默认是全部，跟 `PASS_SCORE` 等价。
+
+    少数题干的问法允许多套正确答法（「要标出哪几样」「要含哪三样」），
+    三个要点里说中两个已经是真懂了，差的第三个只是我们选的那一种说法。
+    这类题在题库里显式写 `min_points`，**不在判分里全局放宽**——
+    全局放宽会把「说到一半」也算过，区分度掉得比收益大，
+    而且改不回去（历史作答已经按宽松口径记了 passed）。
+    """
+    raw = item.get("min_points")
+    if raw is None:
+        return total
+    # 只认真正的整数：True 是 int 子类（int(True)=1），2.5 会被 int() 截成 2，
+    # 两种都会悄悄把门槛降到 1 或 2，配错了不该默默生效。
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return total
+    need = raw
+    if need < 1:
+        # 0 或负数等于「一个字都不说也算过」，只能是配错了
+        return total
+    return min(need, total)
 
 
 def _point_label(point):
@@ -1035,11 +1061,14 @@ def grade_with_model(item, answer, timeout=25):
     reason = str(payload.get("reason") or "").strip()
     hit = payload.get("hit")
     hit_count = len(hit) if isinstance(hit, list) else int(round(score * len(must) / 100))
+    reached = max(0, min(len(must), hit_count))
     detail = "说了 %d / %d 个要点%s" % (
-        max(0, min(len(must), hit_count)), len(must),
+        reached, len(must),
         ("：" + reason) if reason else "",
     )
-    return {"score": score, "passed": score >= PASS_SCORE, "detail": detail,
+    # 与本地同一口径：够 min_points 就算过，别出现「本地放宽了、模型一判又打回来」
+    passed = score >= PASS_SCORE or reached >= _min_points(item, len(must))
+    return {"score": score, "passed": passed, "detail": detail,
             "grader": "model", "needs_model": False}
 
 

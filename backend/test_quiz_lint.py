@@ -1,11 +1,12 @@
 """题库质量的启发式自检：答案能不能靠「挑最长」猜出来，开放题能不能被空话骗过。
 
-`test_quiz_content.py` 管的是「格式对不对、自己判不判得满分」，管不到两类隐性缺陷：
+`test_quiz_content.py` 管的是「格式对不对、自己判不判得满分」，管不到三类隐性缺陷：
 
 - 正确答案明显最长 —— 学生不用懂内容，挑最长那条就对；
-- 开放题的要点太宽 ——「把相关内容做好」这种话也能过 70 分。
+- 开放题的要点太宽 ——「把相关内容做好」这种话也能过 70 分；
+- 题干承诺的项数和要点数对不上 —— 题干问「哪两件事」，要点却是三件。
 
-这两类都不会报错，只会让题库看起来满、实际测不出水平。阈值来自 2026-12-01 的一次
+这三类都不会报错，只会让题库看起来满、实际测不出水平。阈值来自 2026-12-01 的一次
 全量排查（33 章里 23 道选择题的正确答案比其余平均长 50% 以上）。
 
 判定线刻意留了余量：正确项 ≥ 其余平均 1.5 倍**且**多出 ≥10 字才算问题。
@@ -14,6 +15,7 @@
 
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -89,10 +91,37 @@ def check_rubric(item):
         short = [w for w in words if len(str(w)) <= 1]
         if short:
             problems.append("一字关键词 %s" % short)
-    worst = max(quiz.grade(item, fake)["score"] for fake in VAGUE_ANSWERS)
-    if worst >= quiz.PASS_SCORE:
-        problems.append("空话答案拿到 %d 分" % worst)
+    results = [quiz.grade(item, fake) for fake in VAGUE_ANSWERS]
+    worst = max(result["score"] for result in results)
+    if any(result["passed"] for result in results):
+        problems.append("空话答案能判过（最高 %d 分）" % worst)
+    raw = item.get("min_points")
+    if raw is not None:
+        # 放宽只允许「比全部要点少」，等于全部要点是废话，超过或小于 1 是配错了
+        if isinstance(raw, bool) or not isinstance(raw, int) or not (1 <= raw < len(must)):
+            problems.append("min_points 配错了：%r（要点 %d 个）" % (raw, len(must)))
+    claimed = claimed_count(item.get("stem") or "")
+    if claimed and claimed != len(must):
+        problems.append("题干说 %d 项，要点却有 %d 个" % (claimed, len(must)))
     return problems, worst
+
+
+COUNT_WORDS = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6}
+# 题干里「哪两件事」「三样东西」「三个环节」这类承诺了数量的说法。
+# 量词只收指向要点的这几种：不收「句」（那是行文要求），也不收单字「样」——
+# 「两个描述几乎一样」里的「一样」会被错当成「一样东西」。
+COUNT_PATTERN = re.compile(r"([一两二三四五六])\s*(?:件事|样东西|个方面|个环节)")
+
+
+def claimed_count(stem):
+    """题干承诺要说几项；没提数量就返回 None。
+
+    s7c1 原来问「还有哪两件事不能漏」，要点其实是三件——学生按题干答两件，
+    第三件永远拿不到，判分再准也是白搭。这类自相矛盾只能靠对账发现。
+    取最大值：题干里「每个环节各有一件事」和「分别说出这三件事」会同时出现。
+    """
+    found = [COUNT_WORDS[ch] for ch in COUNT_PATTERN.findall(stem)]
+    return max(found) if found else None
 
 
 def test_choice_length():

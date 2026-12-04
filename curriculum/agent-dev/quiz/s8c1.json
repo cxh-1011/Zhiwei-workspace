@@ -31,7 +31,7 @@
       "kind": "rubric",
       "objective": 2,
       "level": 2,
-      "stem": "往 test_cases.json 里加一道题，什么样的题才算合格？说清 input、expected_output、actual_output 各有什么要求。",
+      "stem": "往 test_cases.json 里加一道题，什么样的题才算合格？说清 input、expected_output、actual_output 各有什么要求，以及失败时 failure_reason 该怎么写。",
       "must": [
         {
           "point": "input 和 actual_output 必须是真实原文，不能改写",
